@@ -12,7 +12,7 @@ const execFileAsync = promisify(execFile);
 
 const MAX_CACHE_FILES = 60;
 const CONVERT_TIMEOUT_MS = 25_000;
-const IDLE_SHUTDOWN_MS = 5 * 60 * 1000; // 空闲 5 分钟自动退出释放内存
+const IDLE_SHUTDOWN_MS = 2 * 60 * 1000; // 空闲 2 分钟自动退出释放内存
 
 function getCacheDir(): string {
   const base =
@@ -54,6 +54,49 @@ $ErrorActionPreference = 'Stop'
 
 $script:wordApp = $null
 $script:pptApp = $null
+$script:ownedPids = New-Object 'System.Collections.Generic.HashSet[int]'
+
+function Get-OfficePids {
+  @(Get-Process -Name 'wps','wpp','winword','powerpnt' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id)
+}
+
+function Emit-OwnedPids {
+  [Console]::Out.WriteLine((@{ ownedPids = @($script:ownedPids) } | ConvertTo-Json -Compress))
+  [Console]::Out.Flush()
+}
+
+function Register-NewOfficePids([int[]]$beforePids) {
+  $after = Get-OfficePids
+  $diff = @($after | Where-Object { $beforePids -notcontains $_ })
+  $added = New-Object 'System.Collections.Generic.List[int]'
+  if ($diff.Count -gt 0) {
+    $filter = ($diff | ForEach-Object { "ProcessId=$_" }) -join ' OR '
+    $infos = @(Get-CimInstance Win32_Process -Filter $filter -ErrorAction SilentlyContinue)
+    foreach ($info in $infos) {
+      $cmd = [string]$info.CommandLine
+      if (($cmd -match 'Embedding|Automation') -or ($diff -contains [int]$info.ParentProcessId)) {
+        [void]$script:ownedPids.Add([int]$info.ProcessId)
+        [void]$added.Add([int]$info.ProcessId)
+      }
+    }
+    if ($added.Count -gt 0) { Emit-OwnedPids }
+  }
+  return ,$added.ToArray()
+}
+
+function Stop-OwnedPids([int[]]$pids, [int]$waitMs = 1000) {
+  if (-not $pids -or $pids.Count -eq 0) { return }
+  $deadline = [DateTime]::UtcNow.AddMilliseconds($waitMs)
+  while ([DateTime]::UtcNow -lt $deadline) {
+    $alive = @(Get-Process -Id $pids -ErrorAction SilentlyContinue)
+    if ($alive.Count -eq 0) { break }
+    Start-Sleep -Milliseconds 100
+  }
+  foreach ($pidItem in $pids) {
+    try { Stop-Process -Id $pidItem -Force -ErrorAction SilentlyContinue } catch {}
+    [void]$script:ownedPids.Remove([int]$pidItem)
+  }
+}
 
 function Get-WordApp {
   if ($script:wordApp) {
@@ -61,8 +104,11 @@ function Get-WordApp {
   }
   foreach ($progId in @('KWPS.Application', 'WPS.Application', 'Word.Application')) {
     $app = $null
+    $before = Get-OfficePids
+    $newPids = @()
     try {
       $app = New-Object -ComObject $progId
+      $newPids = Register-NewOfficePids $before
       $app.Visible = $false
       try { $app.DisplayAlerts = 0 } catch {}
       $app.AutomationSecurity = 3
@@ -73,6 +119,10 @@ function Get-WordApp {
       if ($app) {
         try { $app.Quit() } catch {}
         try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($app) } catch {}
+      }
+      if ($newPids.Count -gt 0) {
+        Stop-OwnedPids $newPids 500
+        Emit-OwnedPids
       }
     }
   }
@@ -85,8 +135,11 @@ function Get-PptApp {
   }
   foreach ($progId in @('KWPP.Application', 'WPP.Application', 'PowerPoint.Application')) {
     $app = $null
+    $before = Get-OfficePids
+    $newPids = @()
     try {
       $app = New-Object -ComObject $progId
+      $newPids = Register-NewOfficePids $before
       try { $app.DisplayAlerts = 1 } catch {}
       $app.AutomationSecurity = 3
       if ([int]$app.AutomationSecurity -ne 3) { throw 'MACRO_DISABLE_FAILED' }
@@ -96,6 +149,10 @@ function Get-PptApp {
       if ($app) {
         try { $app.Quit() } catch {}
         try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($app) } catch {}
+      }
+      if ($newPids.Count -gt 0) {
+        Stop-OwnedPids $newPids 500
+        Emit-OwnedPids
       }
     }
   }
@@ -113,6 +170,11 @@ function Close-AllApps {
     try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($script:pptApp) } catch {}
     $script:pptApp = $null
   }
+  try {
+    [GC]::Collect()
+    [GC]::WaitForPendingFinalizers()
+  } catch {}
+  Stop-OwnedPids @($script:ownedPids) 1200
 }
 
 Write-Output '{"ready":true}'
@@ -141,7 +203,10 @@ try {
           $pres = $app.Presentations.Open($req.src, $true, $false, $false)
           $pres.SaveAs($req.dst, 32)
         } finally {
-          if ($pres) { try { $pres.Close() } catch {} }
+          if ($pres) {
+            try { $pres.Close() } catch {}
+            try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($pres) } catch {}
+          }
         }
       } else {
         $app = Get-WordApp
@@ -150,7 +215,10 @@ try {
           $doc = $app.Documents.Open($req.src, $false, $true)
           $doc.ExportAsFixedFormat($req.dst, 17)
         } finally {
-          if ($doc) { try { $doc.Close($false) } catch {} }
+          if ($doc) {
+            try { $doc.Close($false) } catch {}
+            try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($doc) } catch {}
+          }
         }
       }
       Write-Output (@{ id = $req.id; ok = $true } | ConvertTo-Json -Compress)
@@ -173,10 +241,23 @@ class OfficeComWorker {
   private proc: ChildProcessWithoutNullStreams | null = null;
   private readyPromise: Promise<void> | null = null;
   private pending = new Map<number, PendingReq>();
+  private ownedPids = new Set<number>();
   private nextId = 1;
   private idleTimer: NodeJS.Timeout | null = null;
   private queue: Promise<unknown> = Promise.resolve();
   private cleanupRegistered = false;
+  private exiting = false;
+
+  private killOwnedPids(): void {
+    for (const pid of this.ownedPids) {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        // 进程已自行退出或无权限时忽略
+      }
+    }
+    this.ownedPids.clear();
+  }
 
   private touchIdle(): void {
     if (this.idleTimer) clearTimeout(this.idleTimer);
@@ -194,15 +275,14 @@ class OfficeComWorker {
 
     if (!this.cleanupRegistered) {
       this.cleanupRegistered = true;
-      process.once('exit', () => this.shutdown());
-      process.once('SIGINT', () => {
-        this.shutdown();
-        process.exit(0);
-      });
-      process.once('SIGTERM', () => {
-        this.shutdown();
-        process.exit(0);
-      });
+      process.once('exit', () => this.shutdown(true));
+      const handleSignal = () => {
+        if (this.exiting) return;
+        this.exiting = true;
+        void this.shutdownAsync(2000).finally(() => process.exit(0));
+      };
+      process.once('SIGINT', handleSignal);
+      process.once('SIGTERM', handleSignal);
     }
 
     const encoded = Buffer.from(WORKER_PS_SCRIPT, 'utf16le').toString('base64');
@@ -249,9 +329,28 @@ class OfficeComWorker {
       const rl = readline.createInterface({ input: proc.stdout });
       rl.on('line', (line) => {
         try {
-          const msg = JSON.parse(line) as { ready?: boolean; id?: number; ok?: boolean };
+          const msg = JSON.parse(line) as {
+            ready?: boolean;
+            id?: number;
+            ok?: boolean;
+            ownedPids?: unknown;
+          };
           if (msg.ready) {
             resolveOnce();
+            return;
+          }
+          if (msg.ownedPids !== undefined) {
+            const pids = Array.isArray(msg.ownedPids)
+              ? msg.ownedPids
+              : typeof msg.ownedPids === 'number'
+                ? [msg.ownedPids]
+                : [];
+            this.ownedPids.clear();
+            for (const rawPid of pids) {
+              if (typeof rawPid === 'number' && Number.isInteger(rawPid) && rawPid > 0) {
+                this.ownedPids.add(rawPid);
+              }
+            }
             return;
           }
           if (typeof msg.id === 'number') {
@@ -269,6 +368,7 @@ class OfficeComWorker {
 
       proc.once('exit', (code) => {
         rejectOnce(new Error(`Office worker exited before ready (code=${code ?? 'null'})`));
+        this.killOwnedPids();
         if (this.proc === proc) {
           for (const req of this.pending.values()) {
             clearTimeout(req.timer);
@@ -322,29 +422,82 @@ class OfficeComWorker {
     return this.sendRequest({ cmd: 'convert', suite, src, dst }, CONVERT_TIMEOUT_MS);
   }
 
-  shutdown(): void {
+  shutdown(force = false): void {
     if (this.idleTimer) {
       clearTimeout(this.idleTimer);
       this.idleTimer = null;
     }
-    if (this.proc && !this.proc.killed) {
+    const p = this.proc;
+    this.proc = null;
+    this.readyPromise = null;
+
+    if (force) {
+      if (p && !p.killed) {
+        try {
+          p.kill();
+        } catch {}
+      }
+      this.killOwnedPids();
+      return;
+    }
+
+    if (p && !p.killed) {
       try {
-        this.proc.stdin.write('{"cmd":"quit"}\n');
-        this.proc.stdin.end();
+        p.stdin.write('{"cmd":"quit"}\n');
+        p.stdin.end();
       } catch {
         // 忽略写入关闭流错误
       }
-      const p = this.proc;
       setTimeout(() => {
         if (!p.killed) {
           try {
             p.kill();
           } catch {}
         }
-      }, 1500).unref?.();
+        this.killOwnedPids();
+      }, 2500).unref?.();
+    } else {
+      this.killOwnedPids();
     }
+  }
+
+  async shutdownAsync(graceMs = 2000): Promise<void> {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+    const p = this.proc;
     this.proc = null;
     this.readyPromise = null;
+
+    if (!p || p.killed || p.exitCode !== null) {
+      this.killOwnedPids();
+      return;
+    }
+
+    await new Promise<void>((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        if (!p.killed && p.exitCode === null) {
+          try {
+            p.kill();
+          } catch {}
+        }
+        this.killOwnedPids();
+        resolve();
+      };
+      const timer = setTimeout(finish, graceMs);
+      p.once('exit', finish);
+      try {
+        p.stdin.write('{"cmd":"quit"}\n');
+        p.stdin.end();
+      } catch {
+        finish();
+      }
+    });
   }
 }
 
