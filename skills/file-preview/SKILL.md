@@ -19,8 +19,9 @@ Use the `preview_file` MCP tool from `file-preview_preview` to open files direct
 
 ## Usage
 
-- **Click-to-preview pill in chat** (recommended whenever referencing a file):
+- **Click-to-preview pill in chat** (mandatory replacement for `file://` on non-code files):
   - Emit `[<filename>](sidecar://file-preview/viewer/?file=<url-encoded-absolute-path>)` (optional `&sheet=<url-encoded-sheet-name>` for spreadsheets). Clicking the pill opens the file directly in the side pane.
+  - **Never** emit a `file://` link for the same file anywhere in the reply (not in a "Local path" field, nor in body/summary mentions). If you need to display the raw disk path, format it as inline code (e.g. `` `D:\path\to\file.xlsx` ``), not a `file://` link.
 - **Auto-open via MCP tool**:
   - Call `preview_file` with `path` (absolute path) and optional `sheet` (for spreadsheets).
   - Calling `preview_file` again updates the already-open side pane tab.
