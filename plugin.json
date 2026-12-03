@@ -1,0 +1,21 @@
+{
+  "name": "file-preview",
+  "displayName": "File Preview",
+  "version": "1.0.0",
+  "description": "Side-pane multi-format file previewer for Antigravity: xlsx, xls, csv, doc, docx, rtf, wps, ppt, pptx, pdf, html, markdown, json, jsonl, ipynb, images, audio, and video.",
+  "author": {
+    "name": "s3qazx",
+    "url": "https://github.com/s3qazx"
+  },
+  "homepage": "https://github.com/s3qazx/antigravity-file-preview",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/s3qazx/antigravity-file-preview"
+  },
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Open the File Preview side panel",
+    "Preview the Excel spreadsheet in my workspace",
+    "Preview this HTML, Word, or PDF file in the side pane"
+  ]
+}

@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>File Preview</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div id="app" class="app-shell">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="btn-toggle-drawer" class="icon-btn" title="切换文件浏览器">☰</button>
+          <div class="brand-title">
+            <span id="current-badge" class="badge hidden"></span>
+            <span id="current-filename" class="filename">文件预览器</span>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <button id="btn-refresh" class="btn btn-ghost hidden" title="重新读取当前文件">刷新</button>
+          <button id="btn-attach-ctx" class="btn btn-accent hidden" title="将当前文件预览片段附加到对话上下文">附加到对话</button>
+          <button id="btn-open-editor" class="btn btn-ghost hidden" title="在编辑器中打开原文件">打开源码</button>
+        </div>
+      </header>
+
+      <div class="pathbar">
+        <form id="path-form" class="path-form">
+          <input
+            id="path-input"
+            type="text"
+            class="path-input"
+            placeholder="输入或粘贴本地文件/目录路径，按 Enter 打开..."
+            spellcheck="false"
+          />
+          <button type="submit" class="btn btn-primary">打开</button>
+        </form>
+      </div>
+
+      <div id="open-tabs-bar" class="open-tabs-bar hidden"></div>
+
+      <div id="toast" class="toast hidden"></div>
+
+      <div class="workspace">
+        <aside id="drawer" class="drawer">
+          <div class="drawer-tabs">
+            <button id="tab-browse" class="drawer-tab active" data-tab="browse">目录浏览</button>
+            <button id="tab-recent" class="drawer-tab" data-tab="recent">最近打开</button>
+          </div>
+
+          <div id="panel-browse" class="drawer-panel">
+            <div id="drive-bar" class="drive-bar hidden"></div>
+            <div id="bookmark-bar" class="bookmark-bar hidden"></div>
+            <div class="dir-controls">
+              <button id="btn-parent-dir" class="icon-btn" title="返回上一级目录">↑</button>
+              <span id="dir-path-label" class="dir-path" title=""></span>
+              <button id="btn-bookmark-dir" class="icon-btn" title="收藏/取消收藏当前目录">☆</button>
+            </div>
+            <div class="dir-filter-wrap">
+              <input
+                id="dir-filter"
+                type="text"
+                class="filter-input"
+                placeholder="筛选文件名..."
+                spellcheck="false"
+              />
+            </div>
+            <div id="dir-list" class="file-list"></div>
+          </div>
+
+          <div id="panel-recent" class="drawer-panel hidden">
+            <div id="recent-list" class="file-list"></div>
+          </div>
+        </aside>
+
+        <main id="viewer-root" class="viewer-root">
+          <div class="empty-state">
+            <div class="empty-icon">📂</div>
+            <h2>侧边栏多格式文件预览</h2>
+            <p>支持 <code>xlsx / xls / csv / tsv</code>、<code>docx</code>、<code>pptx</code>、<code>pdf</code>、<code>html</code>、<code>markdown</code>、<code>json / jsonl</code>、<code>ipynb</code>、图片及音视频。</p>
+            <p class="muted">从左侧目录选择文件、在上方输入路径，或直接在对话中让 AI 打开预览。</p>
+          </div>
+        </main>
+      </div>
+    </div>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

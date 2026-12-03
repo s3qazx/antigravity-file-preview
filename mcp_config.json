@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "preview": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/dist/server.cjs"
+      ],
+      "env": {
+        "FILE_PREVIEW_DATA_DIR": "${PLUGIN_DATA}",
+        "FILE_PREVIEW_APP_HTML": "${PLUGIN_ROOT}/dist/app.html"
+      }
+    }
+  }
+}
