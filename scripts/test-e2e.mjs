@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
+import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import JSZip from 'jszip';
 import * as XLSX from 'xlsx';
+
+const execFileAsync = promisify(execFile);
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -302,11 +306,76 @@ async function runTests() {
     assert.equal(devUpdRes.isError, true, 'app_apply_update must refuse dev repo directory');
     assert.ok(String(devUpdRes.structuredContent?.error).includes('开发源码目录'));
 
+    // 13. Windows 回归门禁：Office/WPS COM 预热后宿主机强退，必须零孤儿进程残留
+    if (process.platform === 'win32') {
+      await verifyWindowsOfficeComZeroLeak();
+    }
+
     console.log('ALL E2E CHECKS PASSED!');
   } finally {
     await client.close();
     await fs.rm(path.join(rootDir, '.tmp-test-data'), { recursive: true, force: true });
   }
+}
+
+async function listWindowsOfficeComPids() {
+  const ps =
+    "Get-CimInstance Win32_Process -Filter \"Name='wps.exe' OR Name='wpp.exe' OR Name='winword.exe' OR Name='powerpnt.exe'\" " +
+    "| Where-Object { $_.CommandLine -match 'Embedding|Automation' } " +
+    '| Select-Object -ExpandProperty ProcessId';
+  const { stdout } = await execFileAsync(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-Command', ps],
+    { timeout: 10_000, windowsHide: true },
+  );
+  return stdout
+    .split(/\r?\n/)
+    .map((line) => Number.parseInt(line.trim(), 10))
+    .filter((pid) => Number.isInteger(pid) && pid > 0);
+}
+
+async function verifyWindowsOfficeComZeroLeak() {
+  const before = new Set(await listWindowsOfficeComPids());
+  const entry = path.join(rootDir, 'src', 'server', 'parsers', 'office-pdf.ts');
+  const script = `
+    const esbuild = require('esbuild');
+    const out = esbuild.buildSync({
+      entryPoints: [${JSON.stringify(entry)}],
+      bundle: true,
+      platform: 'node',
+      format: 'cjs',
+      write: false,
+    });
+    const mod = { exports: {} };
+    new Function('exports', 'require', 'module', '__filename', '__dirname', out.outputFiles[0].text)(
+      mod.exports,
+      require,
+      mod,
+      __filename,
+      __dirname,
+    );
+    mod.exports.warmupOfficeWorker('word');
+    setTimeout(() => process.exit(0), 3500);
+  `;
+
+  await new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['-e', script], {
+      cwd: rootDir,
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    child.once('error', reject);
+    child.once('exit', () => resolve());
+  });
+
+  await new Promise((r) => setTimeout(r, 1500));
+  const after = await listWindowsOfficeComPids();
+  const leaked = after.filter((pid) => !before.has(pid));
+  assert.deepEqual(
+    leaked,
+    [],
+    `Windows Office/WPS COM processes leaked after abrupt Node exit: ${leaked.join(', ')}`,
+  );
 }
 
 runTests().catch((err) => {
