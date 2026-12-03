@@ -192,6 +192,24 @@ export async function handleAppAction(
       };
     }
 
+    if (action === 'app_check_update') {
+      const { checkForUpdates } = await import('./updater.js');
+      const result = await checkForUpdates(Boolean(args.force));
+      return {
+        structuredContent: result as unknown as Record<string, unknown>,
+      };
+    }
+
+    if (action === 'app_apply_update') {
+      const { applyPluginUpdate } = await import('./updater.js');
+      const expectedVersion =
+        typeof args.expectedVersion === 'string' ? args.expectedVersion : undefined;
+      const result = await applyPluginUpdate(expectedVersion);
+      return {
+        structuredContent: result as unknown as Record<string, unknown>,
+      };
+    }
+
     if (action === 'app_load_archive_entry') {
       const state = await stateStore.load();
       if (state.enabledCategories.archive === false) {

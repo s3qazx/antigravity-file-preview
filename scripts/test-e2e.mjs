@@ -297,6 +297,11 @@ async function runTests() {
       assert.equal(adsRes.isError, true, 'Windows ADS path must be blocked');
     }
 
+    // 12. 验证开发目录写盘更新保护（禁止在源码工作区执行 app_apply_update）
+    const devUpdRes = await client.callTool({ name: 'app_apply_update', arguments: {} });
+    assert.equal(devUpdRes.isError, true, 'app_apply_update must refuse dev repo directory');
+    assert.ok(String(devUpdRes.structuredContent?.error).includes('开发源码目录'));
+
     console.log('ALL E2E CHECKS PASSED!');
   } finally {
     await client.close();

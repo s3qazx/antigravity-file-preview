@@ -52,7 +52,7 @@ function createServer(): McpServer {
   const server = new McpServer(
     {
       name: 'file-preview',
-      version: '1.2.0',
+      version: '1.3.0',
     },
     {
       capabilities: {
@@ -274,6 +274,30 @@ function createServer(): McpServer {
       _meta: APP_ONLY_META,
     },
     wrapAppAction('app_set_category'),
+  );
+
+  server.registerTool(
+    'app_check_update',
+    {
+      title: 'Check plugin update',
+      description: 'Internal app-only tool to check GitHub for a newer plugin version.',
+      inputSchema: { force: z.boolean().optional() },
+      annotations: { readOnlyHint: true },
+      _meta: APP_ONLY_META,
+    },
+    wrapAppAction('app_check_update'),
+  );
+
+  server.registerTool(
+    'app_apply_update',
+    {
+      title: 'Apply plugin update',
+      description: 'Internal app-only tool to safely update the installed plugin via Git FF or verified ZIP.',
+      inputSchema: { expectedVersion: z.string().optional() },
+      annotations: { readOnlyHint: false },
+      _meta: APP_ONLY_META,
+    },
+    wrapAppAction('app_apply_update'),
   );
 
   return server;

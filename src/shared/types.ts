@@ -358,6 +358,26 @@ export interface PluginState {
   enabledCategories: Record<FormatCategoryId, boolean>;
 }
 
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string | null;
+  hasUpdate: boolean;
+  channel: 'git' | 'zip' | 'dev_readonly';
+  canAutoUpdate: boolean;
+  reason?: string;
+  repoUrl: string;
+  checkedAt: number;
+}
+
+export interface UpdateApplyResult {
+  ok: boolean;
+  channel: 'git' | 'zip';
+  previousVersion: string;
+  newVersion: string;
+  restartedMcp: boolean;
+  message: string;
+}
+
 export interface LoadFileOptions {
   path: string;
   sheet?: string;

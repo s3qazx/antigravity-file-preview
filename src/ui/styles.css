@@ -1053,6 +1053,27 @@ html, body {
   border-bottom: 1px solid var(--border-primary);
 }
 
+.update-box {
+  padding: 10px 14px;
+  background: var(--bg-primary);
+  border-bottom: 1px solid var(--border-secondary);
+}
+
+.update-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.update-meta,
+.update-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .category-list {
   flex: 1;
   overflow-y: auto;

@@ -21,7 +21,7 @@
           <button id="btn-refresh" class="btn btn-ghost hidden" title="重新读取当前文件">刷新</button>
           <button id="btn-attach-ctx" class="btn btn-accent hidden" title="将当前文件预览片段附加到对话上下文">附加到对话</button>
           <button id="btn-open-editor" class="btn btn-ghost hidden" title="在编辑器中打开原文件">打开源码</button>
-          <button id="btn-settings" class="btn btn-ghost" title="管理文件格式分类开关（按需加载）">⚙ 格式</button>
+          <button id="btn-settings" class="btn btn-ghost" title="管理文件格式分类开关与插件版本更新">⚙ 设置</button>
         </div>
       </header>
 
@@ -90,10 +90,26 @@
         <div class="modal-card">
           <div class="modal-header">
             <div>
-              <strong>文件格式分类开关（按需加载）</strong>
-              <div class="muted" style="font-size:11px;">关闭不需要的分类可减少后台解析器加载与资源占用</div>
+              <strong>设置 · 格式开关与版本更新</strong>
+              <div class="muted" style="font-size:11px;">按需开关解析器分类，或一键检查并升级插件</div>
             </div>
             <button id="btn-close-settings" class="icon-btn" title="关闭">×</button>
+          </div>
+          <div class="update-box">
+            <div class="update-row">
+              <div class="update-meta">
+                <strong>插件版本</strong>
+                <span id="update-version-badge" class="badge">v1.3.0</span>
+                <span id="update-channel-label" class="muted" style="font-size:11px;"></span>
+              </div>
+              <div class="update-actions">
+                <button id="btn-check-update" class="btn">检查更新</button>
+                <button id="btn-apply-update" class="btn btn-primary hidden">一键升级</button>
+              </div>
+            </div>
+            <div id="update-status-text" class="muted" style="font-size:11px;margin-top:6px;">
+              默认完全离线，仅在点击「检查更新」时访问 GitHub。
+            </div>
           </div>
           <div id="category-list" class="category-list"></div>
         </div>

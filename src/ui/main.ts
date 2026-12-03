@@ -11,6 +11,8 @@ import {
   type LoadFileOptions,
   type PluginState,
   type PreviewPayload,
+  type UpdateApplyResult,
+  type UpdateCheckResult,
 } from '../shared/types.js';
 import { renderArchive } from './renderers/archive.js';
 import { renderDocx, renderHtml, renderMarkdown, renderPptx } from './renderers/documents.js';
@@ -20,7 +22,7 @@ import { renderSpreadsheet } from './renderers/spreadsheet.js';
 import { renderIpynb, renderJson, renderJsonl } from './renderers/structured.js';
 import { formatBytes, kindIcon } from './renderers/utils.js';
 
-const app = new App({ name: 'file-preview', version: '1.2.0' }, {});
+const app = new App({ name: 'file-preview', version: '1.3.0' }, {});
 const urlParams = new URLSearchParams(window.location.search);
 const sidecarToken = urlParams.get('token');
 const isSidecarMode = window.location.protocol === 'plugin:' || Boolean(sidecarToken);
@@ -64,6 +66,11 @@ const els = {
   btnSettings: document.getElementById('btn-settings') as HTMLButtonElement,
   settingsModal: document.getElementById('settings-modal') as HTMLDivElement,
   btnCloseSettings: document.getElementById('btn-close-settings') as HTMLButtonElement,
+  updateVersionBadge: document.getElementById('update-version-badge') as HTMLSpanElement,
+  updateChannelLabel: document.getElementById('update-channel-label') as HTMLSpanElement,
+  btnCheckUpdate: document.getElementById('btn-check-update') as HTMLButtonElement,
+  btnApplyUpdate: document.getElementById('btn-apply-update') as HTMLButtonElement,
+  updateStatusText: document.getElementById('update-status-text') as HTMLDivElement,
   categoryList: document.getElementById('category-list') as HTMLDivElement,
   pathForm: document.getElementById('path-form') as HTMLFormElement,
   pathInput: document.getElementById('path-input') as HTMLInputElement,
@@ -750,6 +757,79 @@ els.btnSettings.addEventListener('click', () => {
 
 els.btnCloseSettings.addEventListener('click', () => {
   els.settingsModal.classList.add('hidden');
+});
+
+let pendingUpdateVersion: string | undefined;
+
+els.btnCheckUpdate.addEventListener('click', async () => {
+  els.btnCheckUpdate.disabled = true;
+  els.btnApplyUpdate.classList.add('hidden');
+  pendingUpdateVersion = undefined;
+  els.updateStatusText.textContent = '正在向 GitHub 查询最新版本...';
+  try {
+    const res = await callBackend('app_check_update', { force: true });
+    const sc = (res.structuredContent ?? {}) as Record<string, unknown>;
+    if (res.isError || sc.error) {
+      els.updateStatusText.textContent = `检查失败：${String(sc.error || '网络异常')}`;
+      return;
+    }
+    const info = sc as unknown as UpdateCheckResult;
+    els.updateVersionBadge.textContent = `v${info.currentVersion}`;
+    const channelText =
+      info.channel === 'git'
+        ? 'Git 通道'
+        : info.channel === 'zip'
+          ? 'ZIP 通道'
+          : '开发目录（只读）';
+    els.updateChannelLabel.textContent = channelText;
+
+    if (info.hasUpdate && info.latestVersion) {
+      if (info.canAutoUpdate) {
+        pendingUpdateVersion = info.latestVersion;
+        els.updateStatusText.textContent = `发现新版本 v${info.latestVersion}（当前 v${info.currentVersion}），点击右侧按钮即可安全备份并一键升级。`;
+        els.btnApplyUpdate.textContent = `一键升级到 v${info.latestVersion}`;
+        els.btnApplyUpdate.classList.remove('hidden');
+      } else {
+        els.updateStatusText.textContent = `发现新版本 v${info.latestVersion}。${info.reason || ''}`;
+      }
+    } else {
+      els.updateStatusText.textContent = `已是最新版本（v${info.currentVersion}）。`;
+    }
+  } catch (err) {
+    els.updateStatusText.textContent = `检查异常：${err instanceof Error ? err.message : String(err)}`;
+  } finally {
+    els.btnCheckUpdate.disabled = false;
+  }
+});
+
+els.btnApplyUpdate.addEventListener('click', async () => {
+  els.btnApplyUpdate.disabled = true;
+  els.btnCheckUpdate.disabled = true;
+  els.updateStatusText.textContent = '正在校验并备份当前版本，下载安全更新包...';
+  try {
+    const res = await callBackend('app_apply_update', {
+      expectedVersion: pendingUpdateVersion,
+    });
+    const sc = (res.structuredContent ?? {}) as Record<string, unknown>;
+    if (res.isError || sc.error) {
+      const msg = String(sc.error || '升级失败');
+      els.updateStatusText.textContent = `升级失败：${msg}`;
+      showToast(msg, true);
+      return;
+    }
+    const result = sc as unknown as UpdateApplyResult;
+    els.updateVersionBadge.textContent = `v${result.newVersion}`;
+    els.btnApplyUpdate.classList.add('hidden');
+    els.updateStatusText.textContent = result.message;
+    showToast(`升级成功：v${result.previousVersion} → v${result.newVersion}`);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    els.updateStatusText.textContent = `升级异常：${msg}`;
+    showToast(msg, true);
+  } finally {
+    els.btnApplyUpdate.disabled = false;
+    els.btnCheckUpdate.disabled = false;
+  }
 });
 
 els.settingsModal.addEventListener('click', (e) => {
