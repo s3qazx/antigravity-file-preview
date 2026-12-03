@@ -128,7 +128,7 @@ async function runTests() {
     assert.ok(meta, 'preview_file must declare _meta');
     assert.equal(meta.ui?.resourceUri, 'ui://file-preview/app.html');
     const entrypoints = meta['com.google.antigravity/ui']?.entrypoints;
-    assert.equal(entrypoints?.length, 2, 'aux_pane and global entrypoints must be present');
+    assert.equal(entrypoints?.length, 1, 'global entrypoint must be present (aux_pane is served by sidecar)');
 
     // 3. 验证空参数调用（模拟侧边栏 + 菜单打开）
     const emptyRes = await client.callTool({ name: 'preview_file', arguments: {} });

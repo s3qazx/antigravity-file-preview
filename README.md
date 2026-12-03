@@ -6,10 +6,12 @@
 
 - **零外部运行时依赖**：前后端已打包为自包含产物（`dist/server.cjs` + `dist/app.html`），仅需 Node.js ≥ 20 即可直接运行，无需用户手动 `npm install`。
 - **侧边栏完整体验**：
+  - 支持 **对话内一键直达胶囊**（`[文件名](sidecar://file-preview/viewer/?file=<URL编码绝对路径>)`，点击文件名即可直接在侧边栏渲染）
   - 支持 **多文件标签页（Tabs）** 与内存缓存秒切
+  - 支持 **可自由拖拽调宽的文件浏览栏**（双击分隔线重置宽度）
   - 支持 **Windows 多盘符一键切换** 与 **快捷目录收藏夹**
   - 支持 **一键附加当前表格/文档片段到对话上下文**（`updateModelContext`）
-  - 自动跟随 Antigravity 亮/暗主题与 CSS 变量
+  - 自动跟随 Antigravity 亮/暗主题与纤细暗色滚动条
 - **高保真 Office 原版排版渲染**：
   - Windows 上自动复用本机 **WPS Office / Microsoft Office** 后台常驻热 COM 引擎（空闲 5 分钟自动退出释放）静默转 PDF 并本地缓存，实现 `.doc` / `.docx` / `.rtf` / `.wps` / `.ppt` / `.pptx` / `.dps` 的原版排版渲染。
   - macOS / Linux 上自动尝试 **LibreOffice (`soffice --headless`)**；若未安装任何办公套件，自动优雅降级为纯 JS 内置解析器。

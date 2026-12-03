@@ -15,7 +15,9 @@ const PLUGIN_ITEMS = [
   'assets',
   'skills',
   'rules',
+  'sidecars',
   path.join('dist', 'server.cjs'),
+  path.join('dist', 'sidecar.mjs'),
   path.join('dist', 'app.html'),
 ];
 

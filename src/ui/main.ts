@@ -18,6 +18,37 @@ import { renderIpynb, renderJson, renderJsonl } from './renderers/structured.js'
 import { formatBytes, kindIcon } from './renderers/utils.js';
 
 const app = new App({ name: 'file-preview', version: '1.0.0' }, {});
+const urlParams = new URLSearchParams(window.location.search);
+const sidecarToken = urlParams.get('token');
+const isSidecarMode = window.location.protocol === 'plugin:' || Boolean(sidecarToken);
+
+async function callBackend(
+  action: string,
+  args: Record<string, unknown> = {},
+): Promise<{ isError?: boolean; structuredContent?: Record<string, unknown> }> {
+  if (isSidecarMode) {
+    const endpoint = sidecarToken
+      ? `/api/rpc?token=${encodeURIComponent(sidecarToken)}`
+      : '/api/rpc';
+    const resp = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, args }),
+    });
+    if (!resp.ok) {
+      return { isError: true, structuredContent: { error: `HTTP ${resp.status}` } };
+    }
+    return (await resp.json()) as {
+      isError?: boolean;
+      structuredContent?: Record<string, unknown>;
+    };
+  }
+  const res = await app.callServerTool({ name: action, arguments: args });
+  return {
+    isError: res.isError,
+    structuredContent: (res.structuredContent ?? {}) as Record<string, unknown>,
+  };
+}
 
 const els = {
   btnToggleDrawer: document.getElementById('btn-toggle-drawer') as HTMLButtonElement,
@@ -31,6 +62,7 @@ const els = {
   openTabsBar: document.getElementById('open-tabs-bar') as HTMLDivElement,
   toast: document.getElementById('toast') as HTMLDivElement,
   drawer: document.getElementById('drawer') as HTMLElement,
+  drawerResizer: document.getElementById('drawer-resizer') as HTMLDivElement,
   tabBrowse: document.getElementById('tab-browse') as HTMLButtonElement,
   tabRecent: document.getElementById('tab-recent') as HTMLButtonElement,
   panelBrowse: document.getElementById('panel-browse') as HTMLDivElement,
@@ -271,12 +303,9 @@ function renderDirListing(): void {
 
 async function browseDirectory(directory?: string, filter?: string): Promise<void> {
   try {
-    const res = await app.callServerTool({
-      name: 'app_list_dir',
-      arguments: {
-        directory,
-        filter: filter ?? els.dirFilter.value.trim(),
-      },
+    const res = await callBackend('app_list_dir', {
+      directory,
+      filter: filter ?? els.dirFilter.value.trim(),
     });
     const sc = (res.structuredContent ?? {}) as Record<string, unknown>;
     if (res.isError || sc.error) {
@@ -298,7 +327,7 @@ function renderPayload(payload: PreviewPayload): void {
   els.currentBadge.classList.remove('hidden');
   els.pathInput.value = payload.meta.path;
   els.btnRefresh.classList.remove('hidden');
-  els.btnOpenEditor.classList.remove('hidden');
+  els.btnOpenEditor.classList.toggle('hidden', isSidecarMode);
   els.btnAttachCtx.classList.toggle('hidden', !canUpdateModelContext);
 
   const onQueryChange = (patch: Partial<LoadFileOptions>) => {
@@ -382,10 +411,10 @@ async function loadFile(options: LoadFileOptions, forceReload = false): Promise<
   els.viewerRoot.innerHTML = '<div class="loading-state muted">正在解析文件...</div>';
 
   try {
-    const res = await app.callServerTool({
-      name: 'app_load_file',
-      arguments: options as unknown as Record<string, unknown>,
-    });
+    const res = await callBackend(
+      'app_load_file',
+      options as unknown as Record<string, unknown>,
+    );
     const sc = (res.structuredContent ?? {}) as Record<string, unknown>;
     if (res.isError || sc.error) {
       const errMsg = String(sc.error || '文件加载失败');
@@ -418,6 +447,36 @@ els.btnToggleDrawer.addEventListener('click', () => {
   els.drawer.classList.toggle('collapsed');
 });
 
+// 左侧文件栏自由拖拽调宽（双击恢复默认 250px）
+let draggingDrawer = false;
+els.drawerResizer.addEventListener('pointerdown', (e) => {
+  draggingDrawer = true;
+  els.drawerResizer.classList.add('dragging');
+  els.drawerResizer.setPointerCapture(e.pointerId);
+  e.preventDefault();
+});
+
+els.drawerResizer.addEventListener('pointermove', (e) => {
+  if (!draggingDrawer) return;
+  const workspace = els.drawer.parentElement;
+  if (!workspace) return;
+  const rect = workspace.getBoundingClientRect();
+  const maxW = Math.max(220, rect.width - 160);
+  const nextW = Math.min(maxW, Math.max(160, Math.round(e.clientX - rect.left)));
+  els.drawer.style.width = `${nextW}px`;
+});
+
+const stopDrawerDrag = () => {
+  if (!draggingDrawer) return;
+  draggingDrawer = false;
+  els.drawerResizer.classList.remove('dragging');
+};
+els.drawerResizer.addEventListener('pointerup', stopDrawerDrag);
+els.drawerResizer.addEventListener('pointercancel', stopDrawerDrag);
+els.drawerResizer.addEventListener('dblclick', () => {
+  els.drawer.style.width = '250px';
+});
+
 els.tabBrowse.addEventListener('click', () => {
   els.tabBrowse.classList.add('active');
   els.tabRecent.classList.remove('active');
@@ -442,9 +501,8 @@ els.btnParentDir.addEventListener('click', () => {
 els.btnBookmarkDir.addEventListener('click', async () => {
   if (!currentDirListing?.directory) return;
   try {
-    const res = await app.callServerTool({
-      name: 'app_toggle_bookmark',
-      arguments: { directory: currentDirListing.directory },
+    const res = await callBackend('app_toggle_bookmark', {
+      directory: currentDirListing.directory,
     });
     const sc = (res.structuredContent ?? {}) as Record<string, unknown>;
     if (!res.isError && sc.state) {
@@ -477,10 +535,7 @@ els.pathForm.addEventListener('submit', async (e) => {
     return;
   }
   // 先尝试按文件打开，若是目录则自动切换目录浏览
-  const res = await app.callServerTool({
-    name: 'app_load_file',
-    arguments: { path: target },
-  });
+  const res = await callBackend('app_load_file', { path: target });
   const sc = (res.structuredContent ?? {}) as Record<string, unknown>;
   if (!res.isError && sc.payload) {
     currentLoadOptions = { path: target };
@@ -567,6 +622,28 @@ app.ontoolresult = (result) => {
 };
 
 async function bootstrap(): Promise<void> {
+  if (isSidecarMode) {
+    canUpdateModelContext = false;
+    try {
+      const res = await callBackend('app_get_state', {});
+      const sc = (res.structuredContent ?? {}) as Record<string, unknown>;
+      if (sc.state) {
+        currentState = sc.state as PluginState;
+        renderRecentList();
+      }
+      const initialFile = urlParams.get('file');
+      const initialSheet = urlParams.get('sheet') || undefined;
+      if (initialFile && initialFile.trim()) {
+        await loadFile({ path: initialFile.trim(), sheet: initialSheet });
+      } else if (currentState?.lastDirectory) {
+        await browseDirectory(currentState.lastDirectory);
+      }
+    } catch (err) {
+      showToast(`初始化失败：${err instanceof Error ? err.message : String(err)}`, true);
+    }
+    return;
+  }
+
   await app.connect();
   const ctx = app.getHostContext();
   if (ctx?.theme) applyDocumentTheme(ctx.theme);
@@ -578,7 +655,7 @@ async function bootstrap(): Promise<void> {
   // 初始化状态与目录（用于直接从 + 菜单打开且尚未收到 ontoolresult 的情况）
   if (!currentDirListing) {
     try {
-      const res = await app.callServerTool({ name: 'app_get_state', arguments: {} });
+      const res = await callBackend('app_get_state', {});
       const sc = (res.structuredContent ?? {}) as Record<string, unknown>;
       if (sc.state) {
         currentState = sc.state as PluginState;

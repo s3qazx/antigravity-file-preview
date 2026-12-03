@@ -87057,7 +87057,6 @@ var PANE_META = {
   ui: { resourceUri: APP_URI },
   "com.google.antigravity/ui": {
     entrypoints: [
-      { type: "aux_pane", title: "File Preview" },
       { type: "global", title: "File Preview" }
     ]
   }

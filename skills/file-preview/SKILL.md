@@ -19,8 +19,10 @@ Use the `preview_file` MCP tool from `file-preview_preview` to open files direct
 
 ## Usage
 
-- Preview a specific file:
+- **Click-to-preview pill in chat** (recommended whenever referencing a file):
+  - Emit `[<filename>](sidecar://file-preview/viewer/?file=<url-encoded-absolute-path>)` (optional `&sheet=<url-encoded-sheet-name>` for spreadsheets). Clicking the pill opens the file directly in the side pane.
+- **Auto-open via MCP tool**:
   - Call `preview_file` with `path` (absolute path) and optional `sheet` (for spreadsheets).
   - Calling `preview_file` again updates the already-open side pane tab.
-- Open the browser panel without a specific file:
+- **Open the browser panel without a specific file**:
   - Call `preview_file` with `{}` or `directory`.
