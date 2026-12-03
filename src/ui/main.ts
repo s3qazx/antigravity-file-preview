@@ -16,13 +16,13 @@ import {
 } from '../shared/types.js';
 import { renderArchive } from './renderers/archive.js';
 import { renderDocx, renderHtml, renderMarkdown, renderPptx } from './renderers/documents.js';
-import { renderBinary, renderImage, renderMedia, renderSvg, renderText } from './renderers/media.js';
+import { renderBinary, renderImage, renderMedia, renderSvg, renderText, type ZoomableHandle } from './renderers/media.js';
 import { type PdfRenderHandle, renderPdf } from './renderers/pdf.js';
 import { renderSpreadsheet } from './renderers/spreadsheet.js';
 import { renderIpynb, renderJson, renderJsonl } from './renderers/structured.js';
 import { formatBytes, kindIcon } from './renderers/utils.js';
 
-const app = new App({ name: 'file-preview', version: '1.3.0' }, {});
+const app = new App({ name: 'file-preview', version: '1.3.1' }, {});
 const urlParams = new URLSearchParams(window.location.search);
 const sidecarToken = urlParams.get('token');
 const isSidecarMode = window.location.protocol === 'plugin:' || Boolean(sidecarToken);
@@ -114,6 +114,7 @@ let currentLoadOptions: LoadFileOptions | null = null;
 let openTabs: OpenTab[] = [];
 let getContextSummary: (() => string) | null = null;
 let activePdfHandle: PdfRenderHandle | null = null;
+let activeZoomHandle: ZoomableHandle | null = null;
 let canUpdateModelContext = false;
 let toastTimer: number | null = null;
 let loadRequestSeq = 0;
@@ -149,6 +150,7 @@ function disposeActiveRenderer(): void {
     activePdfHandle.dispose();
     activePdfHandle = null;
   }
+  activeZoomHandle = null;
 }
 
 function saveUiPrefs(): void {
@@ -495,9 +497,11 @@ function renderPayload(payload: PreviewPayload, archiveCtx?: ArchiveContext): vo
     case 'ipynb':
       getContextSummary = renderIpynb(els.viewerRoot, payload);
       break;
-    case 'image':
-      getContextSummary = renderImage(els.viewerRoot, payload);
+    case 'image': {
+      activeZoomHandle = renderImage(els.viewerRoot, payload);
+      getContextSummary = activeZoomHandle.getSummary;
       break;
+    }
     case 'svg':
       getContextSummary = renderSvg(els.viewerRoot, payload);
       break;
@@ -870,7 +874,7 @@ els.drawerResizer.addEventListener('dblclick', () => {
   saveUiPrefs();
 });
 
-// 全局快捷键（Esc 关闭弹窗、Ctrl+B 切换文件栏、←/→/+/- 控制 PDF 翻页缩放）
+// 全局快捷键（Esc 关弹窗、Ctrl+B 切换文件栏、Ctrl+0 复位缩放、+/−/Ctrl+滚轮缩放、←/→/PageUp/PageDown 翻页）
 window.addEventListener('keydown', (e) => {
   const tag = (e.target as HTMLElement | null)?.tagName;
   const inInput = tag === 'INPUT' || tag === 'TEXTAREA';
@@ -885,19 +889,35 @@ window.addEventListener('keydown', (e) => {
     saveUiPrefs();
     return;
   }
-  if (inInput || !activePdfHandle) return;
-  if (e.key === 'ArrowLeft') {
-    e.preventDefault();
-    activePdfHandle.navigate(-1);
-  } else if (e.key === 'ArrowRight') {
-    e.preventDefault();
-    activePdfHandle.navigate(1);
-  } else if (e.key === '+' || e.key === '=') {
-    e.preventDefault();
-    activePdfHandle.zoomBy(0.2);
-  } else if (e.key === '-') {
-    e.preventDefault();
-    activePdfHandle.zoomBy(-0.2);
+  if (inInput) return;
+
+  const zoomTarget = activePdfHandle ?? activeZoomHandle;
+  if (zoomTarget) {
+    if ((e.ctrlKey || e.metaKey) && e.key === '0') {
+      e.preventDefault();
+      zoomTarget.resetZoom();
+      return;
+    }
+    if (e.key === '+' || e.key === '=') {
+      e.preventDefault();
+      zoomTarget.zoomBy(0.2);
+      return;
+    }
+    if (e.key === '-') {
+      e.preventDefault();
+      zoomTarget.zoomBy(-0.2);
+      return;
+    }
+  }
+
+  if (activePdfHandle) {
+    if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+      e.preventDefault();
+      activePdfHandle.navigate(-1);
+    } else if (e.key === 'ArrowRight' || e.key === 'PageDown') {
+      e.preventDefault();
+      activePdfHandle.navigate(1);
+    }
   }
 });
 

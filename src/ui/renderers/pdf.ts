@@ -19,6 +19,7 @@ export interface PdfRenderHandle {
   dispose: () => void;
   navigate: (delta: number) => void;
   zoomBy: (delta: number) => void;
+  resetZoom: () => void;
 }
 
 export function renderPdf(root: HTMLElement, data: PdfPayload): PdfRenderHandle {
@@ -66,6 +67,7 @@ export function renderPdf(root: HTMLElement, data: PdfPayload): PdfRenderHandle 
   const zoomOutBtn = document.createElement('button');
   zoomOutBtn.className = 'btn';
   zoomOutBtn.textContent = '−';
+  zoomOutBtn.title = '缩小（- 或 Ctrl+向下滚轮）';
 
   const zoomLabel = document.createElement('span');
   zoomLabel.className = 'muted';
@@ -74,12 +76,18 @@ export function renderPdf(root: HTMLElement, data: PdfPayload): PdfRenderHandle 
   const zoomInBtn = document.createElement('button');
   zoomInBtn.className = 'btn';
   zoomInBtn.textContent = '+';
+  zoomInBtn.title = '放大（+ 或 Ctrl+向上滚轮）';
+
+  const fitBtn = document.createElement('button');
+  fitBtn.className = 'btn';
+  fitBtn.textContent = '适应';
+  fitBtn.title = '适应侧边栏宽度（Ctrl+0）';
 
   const modeBtn = document.createElement('button');
   modeBtn.className = 'btn';
   modeBtn.textContent = '连续滚动';
 
-  zoomGroup.append(zoomOutBtn, zoomLabel, zoomInBtn, modeBtn);
+  zoomGroup.append(zoomOutBtn, zoomLabel, zoomInBtn, fitBtn, modeBtn);
   toolbar.append(navGroup, zoomGroup);
   root.appendChild(toolbar);
 
@@ -147,9 +155,18 @@ export function renderPdf(root: HTMLElement, data: PdfPayload): PdfRenderHandle 
     targetContainer.appendChild(wrap);
   }
 
+  let pendingAnchor: {
+    cursorX: number;
+    cursorY: number;
+    ratioX: number;
+    ratioY: number;
+  } | null = null;
+
   async function redraw(): Promise<void> {
     if (!pdfDoc || disposed) return;
     const seq = ++renderSeq;
+    const anchor = pendingAnchor;
+    pendingAnchor = null;
     try {
       activeRenderTask?.cancel?.();
     } catch {
@@ -178,6 +195,12 @@ export function renderPdf(root: HTMLElement, data: PdfPayload): PdfRenderHandle 
     } else {
       await renderSinglePage(currentPage, stage, seq);
     }
+
+    // 缩放重绘完成后按光标锚点恢复滚动位置
+    if (anchor && !disposed && seq === renderSeq) {
+      stage.scrollLeft = Math.max(0, anchor.ratioX * stage.scrollWidth - anchor.cursorX);
+      stage.scrollTop = Math.max(0, anchor.ratioY * stage.scrollHeight - anchor.cursorY);
+    }
   }
 
   const navigate = (delta: number) => {
@@ -189,13 +212,51 @@ export function renderPdf(root: HTMLElement, data: PdfPayload): PdfRenderHandle 
     }
   };
 
+  let fitScale = 1.2;
+  let wheelTimer: number | null = null;
+
   const zoomBy = (delta: number) => {
-    const next = Math.min(3.0, Math.max(0.5, Number((scale + delta).toFixed(2))));
+    const next = Math.min(3.0, Math.max(0.4, Number((scale + delta).toFixed(2))));
     if (next !== scale) {
       scale = next;
+      zoomLabel.textContent = `${Math.round(scale * 100)}%`;
       void redraw();
     }
   };
+
+  const resetZoom = () => {
+    scale = fitScale;
+    void redraw();
+  };
+
+  // 支持 Ctrl / Cmd + 鼠标滚轮以光标位置为锚点平滑缩放（60ms 防抖避免高频重绘卡顿）
+  stage.addEventListener(
+    'wheel',
+    (e) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      e.preventDefault();
+      const rect = stage.getBoundingClientRect();
+      const cursorX = e.clientX - rect.left;
+      const cursorY = e.clientY - rect.top;
+      if (!pendingAnchor) {
+        pendingAnchor = {
+          cursorX,
+          cursorY,
+          ratioX: stage.scrollWidth > 0 ? (stage.scrollLeft + cursorX) / stage.scrollWidth : 0.5,
+          ratioY: stage.scrollHeight > 0 ? (stage.scrollTop + cursorY) / stage.scrollHeight : 0.5,
+        };
+      }
+      const step = e.deltaY < 0 ? 0.15 : -0.15;
+      scale = Math.min(3.0, Math.max(0.4, Number((scale + step).toFixed(2))));
+      zoomLabel.textContent = `${Math.round(scale * 100)}%`;
+      if (wheelTimer !== null) window.clearTimeout(wheelTimer);
+      wheelTimer = window.setTimeout(() => {
+        wheelTimer = null;
+        void redraw();
+      }, 60);
+    },
+    { passive: false },
+  );
 
   prevBtn.addEventListener('click', () => navigate(-1));
   nextBtn.addEventListener('click', () => navigate(1));
@@ -210,6 +271,7 @@ export function renderPdf(root: HTMLElement, data: PdfPayload): PdfRenderHandle 
   });
   zoomOutBtn.addEventListener('click', () => zoomBy(-0.2));
   zoomInBtn.addEventListener('click', () => zoomBy(0.2));
+  fitBtn.addEventListener('click', () => resetZoom());
   modeBtn.addEventListener('click', () => {
     renderAll = !renderAll;
     modeBtn.textContent = renderAll ? '单页模式' : '连续滚动';
@@ -242,7 +304,8 @@ export function renderPdf(root: HTMLElement, data: PdfPayload): PdfRenderHandle 
       const baseViewport = firstPage.getViewport({ scale: 1 });
       const availableWidth = Math.max(260, stage.clientWidth - 36);
       if (baseViewport.width > 0) {
-        scale = Math.min(2.0, Math.max(0.5, Number((availableWidth / baseViewport.width).toFixed(2))));
+        fitScale = Math.min(2.0, Math.max(0.5, Number((availableWidth / baseViewport.width).toFixed(2))));
+        scale = fitScale;
       }
       await redraw();
     } catch (err) {
@@ -262,6 +325,10 @@ export function renderPdf(root: HTMLElement, data: PdfPayload): PdfRenderHandle 
     dispose: () => {
       disposed = true;
       renderSeq++;
+      if (wheelTimer !== null) {
+        window.clearTimeout(wheelTimer);
+        wheelTimer = null;
+      }
       try {
         activeRenderTask?.cancel?.();
       } catch {}
@@ -272,5 +339,6 @@ export function renderPdf(root: HTMLElement, data: PdfPayload): PdfRenderHandle 
     },
     navigate,
     zoomBy,
+    resetZoom,
   };
 }
