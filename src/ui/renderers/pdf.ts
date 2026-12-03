@@ -14,15 +14,24 @@ function base64ToUint8Array(base64: string): Uint8Array {
   return bytes;
 }
 
-export function renderPdf(root: HTMLElement, data: PdfPayload): () => string {
+export interface PdfRenderHandle {
+  getSummary: () => string;
+  dispose: () => void;
+  navigate: (delta: number) => void;
+  zoomBy: (delta: number) => void;
+}
+
+export function renderPdf(root: HTMLElement, data: PdfPayload): PdfRenderHandle {
   root.innerHTML = '';
 
   let scale = 1.2;
   let currentPage = 1;
   let numPages = 0;
   let renderAll = false;
+  let disposed = false;
+  let renderSeq = 0;
   let pdfDoc: Awaited<ReturnType<typeof pdfjsLib.getDocument>['promise']> | null = null;
-  let rendering = false;
+  let activeRenderTask: { cancel?: () => void } | null = null;
 
   const toolbar = document.createElement('div');
   toolbar.className = 'sub-toolbar';
@@ -79,72 +88,117 @@ export function renderPdf(root: HTMLElement, data: PdfPayload): () => string {
   stage.innerHTML = '<div class="loading-state muted">正在解析并渲染 PDF 页面...</div>';
   root.appendChild(stage);
 
-  async function renderSinglePage(pageNo: number, targetContainer: HTMLElement): Promise<void> {
-    if (!pdfDoc) return;
+  function clearStageCanvases(): void {
+    for (const c of stage.querySelectorAll('canvas')) {
+      c.width = 0;
+      c.height = 0;
+    }
+    stage.innerHTML = '';
+  }
+
+  async function renderSinglePage(
+    pageNo: number,
+    targetContainer: HTMLElement,
+    seq: number,
+  ): Promise<void> {
+    if (!pdfDoc || disposed || seq !== renderSeq) return;
     const page = await pdfDoc.getPage(pageNo);
+    if (disposed || seq !== renderSeq) return;
     const viewport = page.getViewport({ scale });
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const baseDpr = Math.min(window.devicePixelRatio || 1, 2);
+    // 限制单页 Canvas 最大 12 MPix，防止超大尺寸 PDF 撑爆渲染内存
+    const maxPixels = 12_000_000;
+    const rawPixels = Math.max(1, viewport.width * viewport.height);
+    const dpr = Math.min(baseDpr, Math.sqrt(maxPixels / rawPixels));
 
     const wrap = document.createElement('div');
     wrap.className = 'pdf-page-wrap';
     const canvas = document.createElement('canvas');
-    canvas.width = Math.floor(viewport.width * dpr);
-    canvas.height = Math.floor(viewport.height * dpr);
-    canvas.style.width = `${Math.floor(viewport.width)}px`;
-    canvas.style.height = `${Math.floor(viewport.height)}px`;
+    canvas.width = Math.max(1, Math.floor(viewport.width * dpr));
+    canvas.height = Math.max(1, Math.floor(viewport.height * dpr));
+    canvas.style.width = `${Math.max(1, Math.floor(viewport.width))}px`;
+    canvas.style.height = `${Math.max(1, Math.floor(viewport.height))}px`;
 
     const ctx = canvas.getContext('2d');
     if (ctx) {
       ctx.scale(dpr, dpr);
-      await page.render({ canvasContext: ctx, viewport, canvas }).promise;
+      const task = page.render({ canvasContext: ctx, viewport, canvas }) as {
+        promise: Promise<void>;
+        cancel?: () => void;
+      };
+      activeRenderTask = task;
+      try {
+        await task.promise;
+      } catch (err) {
+        // 忽略因切页/缩放主动 cancel 抛出的 RenderingCancelledException
+        if (seq !== renderSeq || disposed) return;
+        throw err;
+      } finally {
+        if (activeRenderTask === task) activeRenderTask = null;
+      }
     }
 
+    if (disposed || seq !== renderSeq) {
+      canvas.width = 0;
+      canvas.height = 0;
+      return;
+    }
     wrap.appendChild(canvas);
     targetContainer.appendChild(wrap);
   }
 
   async function redraw(): Promise<void> {
-    if (!pdfDoc || rendering) return;
-    rendering = true;
+    if (!pdfDoc || disposed) return;
+    const seq = ++renderSeq;
     try {
-      stage.innerHTML = '';
-      zoomLabel.textContent = `${Math.round(scale * 100)}%`;
-      pageInput.value = String(currentPage);
-      prevBtn.disabled = renderAll || currentPage <= 1;
-      nextBtn.disabled = renderAll || currentPage >= numPages;
-      pageInput.disabled = renderAll;
+      activeRenderTask?.cancel?.();
+    } catch {
+      // 忽略取消异常
+    }
 
-      if (renderAll) {
-        const maxAllPages = Math.min(numPages, 25);
-        for (let p = 1; p <= maxAllPages; p++) {
-          await renderSinglePage(p, stage);
-        }
-        if (numPages > maxAllPages) {
-          const note = document.createElement('div');
-          note.className = 'muted';
-          note.textContent = `连续模式默认渲染前 ${maxAllPages} 页（共 ${numPages} 页），可切换单页模式跳转任意页。`;
-          stage.appendChild(note);
-        }
-      } else {
-        await renderSinglePage(currentPage, stage);
+    clearStageCanvases();
+    zoomLabel.textContent = `${Math.round(scale * 100)}%`;
+    pageInput.value = String(currentPage);
+    prevBtn.disabled = renderAll || currentPage <= 1;
+    nextBtn.disabled = renderAll || currentPage >= numPages;
+    pageInput.disabled = renderAll;
+
+    if (renderAll) {
+      const maxAllPages = Math.min(numPages, 25);
+      for (let p = 1; p <= maxAllPages; p++) {
+        if (disposed || seq !== renderSeq) return;
+        await renderSinglePage(p, stage, seq);
       }
-    } finally {
-      rendering = false;
+      if (!disposed && seq === renderSeq && numPages > maxAllPages) {
+        const note = document.createElement('div');
+        note.className = 'muted';
+        note.textContent = `连续模式默认渲染前 ${maxAllPages} 页（共 ${numPages} 页），可切换单页模式跳转任意页。`;
+        stage.appendChild(note);
+      }
+    } else {
+      await renderSinglePage(currentPage, stage, seq);
     }
   }
 
-  prevBtn.addEventListener('click', () => {
-    if (currentPage > 1) {
-      currentPage--;
+  const navigate = (delta: number) => {
+    if (renderAll || numPages <= 0) return;
+    const next = Math.min(numPages, Math.max(1, currentPage + delta));
+    if (next !== currentPage) {
+      currentPage = next;
       void redraw();
     }
-  });
-  nextBtn.addEventListener('click', () => {
-    if (currentPage < numPages) {
-      currentPage++;
+  };
+
+  const zoomBy = (delta: number) => {
+    const next = Math.min(3.0, Math.max(0.5, Number((scale + delta).toFixed(2))));
+    if (next !== scale) {
+      scale = next;
       void redraw();
     }
-  });
+  };
+
+  prevBtn.addEventListener('click', () => navigate(-1));
+  nextBtn.addEventListener('click', () => navigate(1));
   pageInput.addEventListener('change', () => {
     const v = Number(pageInput.value);
     if (Number.isInteger(v) && v >= 1 && v <= numPages) {
@@ -154,36 +208,37 @@ export function renderPdf(root: HTMLElement, data: PdfPayload): () => string {
       pageInput.value = String(currentPage);
     }
   });
-  zoomOutBtn.addEventListener('click', () => {
-    scale = Math.max(0.5, Number((scale - 0.2).toFixed(2)));
-    void redraw();
-  });
-  zoomInBtn.addEventListener('click', () => {
-    scale = Math.min(3.0, Number((scale + 0.2).toFixed(2)));
-    void redraw();
-  });
+  zoomOutBtn.addEventListener('click', () => zoomBy(-0.2));
+  zoomInBtn.addEventListener('click', () => zoomBy(0.2));
   modeBtn.addEventListener('click', () => {
     renderAll = !renderAll;
     modeBtn.textContent = renderAll ? '单页模式' : '连续滚动';
     void redraw();
   });
 
-  // 异步加载 PDF 文档
+  const loadingTask = pdfjsLib.getDocument({
+    data: base64ToUint8Array(data.base64),
+    useWorkerFetch: false,
+    isEvalSupported: false,
+    disableFontFace: true,
+  }) as {
+    promise: Promise<Awaited<ReturnType<typeof pdfjsLib.getDocument>['promise']>>;
+    destroy?: () => Promise<void>;
+  };
+
   void (async () => {
     try {
-      const bytes = base64ToUint8Array(data.base64);
-      const loadingTask = pdfjsLib.getDocument({
-        data: bytes,
-        useWorkerFetch: false,
-        isEvalSupported: false,
-        disableFontFace: true,
-      });
-      pdfDoc = await loadingTask.promise;
+      const doc = await loadingTask.promise;
+      if (disposed) {
+        void (doc as unknown as { destroy?: () => Promise<void> }).destroy?.();
+        return;
+      }
+      pdfDoc = doc;
       numPages = pdfDoc.numPages;
       totalSpan.textContent = `/ ${numPages} 页`;
       pageInput.max = String(numPages);
-      // 首次加载按当前侧边栏容器宽度自动适配缩放比例，避免横向裁剪
       const firstPage = await pdfDoc.getPage(1);
+      if (disposed) return;
       const baseViewport = firstPage.getViewport({ scale: 1 });
       const availableWidth = Math.max(260, stage.clientWidth - 36);
       if (baseViewport.width > 0) {
@@ -191,9 +246,31 @@ export function renderPdf(root: HTMLElement, data: PdfPayload): () => string {
       }
       await redraw();
     } catch (err) {
-      stage.innerHTML = `<div class="error-state">PDF 渲染失败：${err instanceof Error ? err.message : String(err)}</div>`;
+      if (!disposed) {
+        stage.innerHTML = '';
+        const errDiv = document.createElement('div');
+        errDiv.className = 'error-state';
+        errDiv.textContent = `PDF 渲染失败：${err instanceof Error ? err.message : String(err)}`;
+        stage.appendChild(errDiv);
+      }
     }
   })();
 
-  return () => `PDF 文件：${data.meta.path}（共 ${numPages || '?'} 页，当前查看第 ${currentPage} 页）`;
+  return {
+    getSummary: () =>
+      `PDF 文件：${data.meta.path}（共 ${numPages || '?'} 页，当前查看第 ${currentPage} 页）`,
+    dispose: () => {
+      disposed = true;
+      renderSeq++;
+      try {
+        activeRenderTask?.cancel?.();
+      } catch {}
+      clearStageCanvases();
+      void (pdfDoc as unknown as { destroy?: () => Promise<void> } | null)?.destroy?.();
+      void loadingTask.destroy?.();
+      pdfDoc = null;
+    },
+    navigate,
+    zoomBy,
+  };
 }

@@ -32,6 +32,7 @@ export function kindIcon(kind?: PreviewKind, isDir?: boolean): string {
     case 'svg': return '🖼️';
     case 'audio': return '🎵';
     case 'video': return '🎬';
+    case 'archive': return '🗜️';
     case 'binary': return '📦';
     default: return '📄';
   }

@@ -17,9 +17,11 @@
           </div>
         </div>
         <div class="topbar-actions">
+          <button id="btn-copy-path" class="btn btn-ghost hidden" title="复制当前文件绝对路径">复制路径</button>
           <button id="btn-refresh" class="btn btn-ghost hidden" title="重新读取当前文件">刷新</button>
           <button id="btn-attach-ctx" class="btn btn-accent hidden" title="将当前文件预览片段附加到对话上下文">附加到对话</button>
           <button id="btn-open-editor" class="btn btn-ghost hidden" title="在编辑器中打开原文件">打开源码</button>
+          <button id="btn-settings" class="btn btn-ghost" title="管理文件格式分类开关（按需加载）">⚙ 格式</button>
         </div>
       </header>
 
@@ -78,10 +80,23 @@
           <div class="empty-state">
             <div class="empty-icon">📂</div>
             <h2>侧边栏多格式文件预览</h2>
-            <p>支持 <code>xlsx / xls / csv / tsv</code>、<code>docx</code>、<code>pptx</code>、<code>pdf</code>、<code>html</code>、<code>markdown</code>、<code>json / jsonl</code>、<code>ipynb</code>、图片及音视频。</p>
-            <p class="muted">从左侧目录选择文件、在上方输入路径，或直接在对话中让 AI 打开预览。</p>
+            <p>支持 <code>xlsx / xls / csv</code>、<code>doc / docx / rtf</code>、<code>ppt / pptx</code>、<code>pdf</code>、<code>html</code>、<code>markdown</code>、<code>json / ipynb</code>、<code>zip / 7z / rar</code>、<code>sqlite</code>、<code>epub / eml</code> 及音视频。</p>
+            <p class="muted">右上角点击「⚙ 格式」可按需开关各分类解析器，按需加载更省资源。</p>
           </div>
         </main>
+      </div>
+
+      <div id="settings-modal" class="modal-backdrop hidden">
+        <div class="modal-card">
+          <div class="modal-header">
+            <div>
+              <strong>文件格式分类开关（按需加载）</strong>
+              <div class="muted" style="font-size:11px;">关闭不需要的分类可减少后台解析器加载与资源占用</div>
+            </div>
+            <button id="btn-close-settings" class="icon-btn" title="关闭">×</button>
+          </div>
+          <div id="category-list" class="category-list"></div>
+        </div>
       </div>
     </div>
     <script type="module" src="./main.ts"></script>

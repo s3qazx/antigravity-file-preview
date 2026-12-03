@@ -5,21 +5,34 @@ import type {
   LoadFileOptions,
 } from '../../shared/types.js';
 import { renderInlineMarkdown } from './documents.js';
-import { renderCodeLines, sanitizeHtml } from './utils.js';
+import { escapeHtml, renderCodeLines, sanitizeHtml } from './utils.js';
 
-function buildJsonTreeNode(key: string | null, value: unknown, depth: number): HTMLElement {
+const MAX_JSON_DEPTH = 20;
+const MAX_JSON_NODES = 4000;
+
+function buildJsonTreeNode(
+  key: string | null,
+  value: unknown,
+  depth: number,
+  budget: { remaining: number },
+): HTMLElement {
   const wrap = document.createElement('div');
   wrap.className = 'json-node';
 
-  const keyPrefix = key !== null ? `<span class="json-key">"${key}"</span>: ` : '';
+  const keyPrefix = key !== null ? `<span class="json-key">"${escapeHtml(key)}"</span>: ` : '';
+
+  if (budget.remaining <= 0) {
+    wrap.innerHTML = `${keyPrefix}<span class="muted">...（已达树节点渲染上限）</span>`;
+    return wrap;
+  }
+  budget.remaining--;
 
   if (value === null) {
     wrap.innerHTML = `${keyPrefix}<span class="json-null">null</span>`;
     return wrap;
   }
   if (typeof value === 'string') {
-    const escaped = value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    wrap.innerHTML = `${keyPrefix}<span class="json-str">"${escaped}"</span>`;
+    wrap.innerHTML = `${keyPrefix}<span class="json-str">"${escapeHtml(value)}"</span>`;
     return wrap;
   }
   if (typeof value === 'number') {
@@ -36,24 +49,50 @@ function buildJsonTreeNode(key: string | null, value: unknown, depth: number): H
     ? value.map((v, i) => [String(i), v] as const)
     : Object.entries(value as Record<string, unknown>);
 
-  const details = document.createElement('details');
-  if (depth < 2) details.open = true;
+  if (depth >= MAX_JSON_DEPTH) {
+    wrap.innerHTML = `${keyPrefix}<span class="muted">${isArray ? `Array(${entries.length})` : `Object(${entries.length})`} [超过最大展开深度]</span>`;
+    return wrap;
+  }
 
+  const details = document.createElement('details');
   const summary = document.createElement('summary');
   summary.innerHTML = `${keyPrefix}<span class="muted">${isArray ? `Array(${entries.length})` : `Object(${entries.length})`}</span>`;
   details.appendChild(summary);
 
-  const maxChildren = 500;
-  for (let i = 0; i < Math.min(entries.length, maxChildren); i++) {
-    const [k, v] = entries[i];
-    details.appendChild(buildJsonTreeNode(isArray ? `[${k}]` : k, v, depth + 1));
-  }
-  if (entries.length > maxChildren) {
-    const more = document.createElement('div');
-    more.className = 'muted';
-    more.style.marginLeft = '14px';
-    more.textContent = `... 其余 ${entries.length - maxChildren} 项已折叠`;
-    details.appendChild(more);
+  let populated = false;
+  const populateChildren = () => {
+    if (populated) return;
+    populated = true;
+    const maxChildren = 500;
+    for (let i = 0; i < Math.min(entries.length, maxChildren); i++) {
+      if (budget.remaining <= 0) {
+        const cap = document.createElement('div');
+        cap.className = 'muted';
+        cap.style.marginLeft = '14px';
+        cap.textContent = '... 已达全局节点渲染上限，请切换源码视图查看完整内容';
+        details.appendChild(cap);
+        break;
+      }
+      const [k, v] = entries[i];
+      details.appendChild(buildJsonTreeNode(isArray ? `[${k}]` : k, v, depth + 1, budget));
+    }
+    if (entries.length > maxChildren) {
+      const more = document.createElement('div');
+      more.className = 'muted';
+      more.style.marginLeft = '14px';
+      more.textContent = `... 其余 ${entries.length - maxChildren} 项已折叠`;
+      details.appendChild(more);
+    }
+  };
+
+  // 折叠节点懒渲染子节点，避免宽树/深树初次打开卡死界面
+  if (depth < 2) {
+    details.open = true;
+    populateChildren();
+  } else {
+    details.addEventListener('toggle', () => {
+      if (details.open) populateChildren();
+    });
   }
 
   wrap.appendChild(details);
@@ -108,7 +147,7 @@ export function renderJson(root: HTMLElement, data: JsonPayload): () => string {
 
     const scroll = document.createElement('div');
     scroll.className = 'doc-scroll json-tree';
-    scroll.appendChild(buildJsonTreeNode(null, data.parsed, 0));
+    scroll.appendChild(buildJsonTreeNode(null, data.parsed, 0, { remaining: MAX_JSON_NODES }));
     body.appendChild(scroll);
   }
 

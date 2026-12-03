@@ -294,10 +294,10 @@ export function renderMarkdown(root: HTMLElement, data: MarkdownPayload): () => 
     const rawHtml = marked.parse(data.source, { async: false }) as string;
     paper.innerHTML = sanitizeHtml(rawHtml, false);
 
-    // 替换本地相对图片路径为后端内联的 data: URI
+    // 替换本地相对图片路径为后端内联的 data: URI（Object.hasOwn 防止原型链属性误命中）
     for (const img of paper.querySelectorAll('img')) {
       const src = img.getAttribute('src');
-      if (src && data.inlineImages[src]) {
+      if (src && Object.hasOwn(data.inlineImages, src)) {
         img.setAttribute('src', data.inlineImages[src]);
       }
     }

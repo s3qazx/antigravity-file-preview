@@ -13,8 +13,9 @@ await Promise.all([
     target: 'node22',
     format: 'cjs',
     outfile: path.join(rootDir, 'dist', 'server.cjs'),
+    external: ['node:sqlite'],
     sourcemap: false,
-    minify: false,
+    minify: true,
     logLevel: 'info',
   }),
   build({
@@ -24,12 +25,12 @@ await Promise.all([
     target: 'node22',
     format: 'esm',
     outfile: path.join(rootDir, 'dist', 'sidecar.mjs'),
-    external: ['sidecar_sdk'],
+    external: ['sidecar_sdk', 'node:sqlite'],
     banner: {
       js: `import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);`,
     },
     sourcemap: false,
-    minify: false,
+    minify: true,
     logLevel: 'info',
   }),
 ]);

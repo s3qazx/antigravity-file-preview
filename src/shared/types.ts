@@ -1,3 +1,96 @@
+export type FormatCategoryId =
+  | 'spreadsheet'
+  | 'office'
+  | 'pdf'
+  | 'web'
+  | 'data'
+  | 'media'
+  | 'archive'
+  | 'database'
+  | 'ebook'
+  | 'subtitle';
+
+export interface FormatCategoryInfo {
+  id: FormatCategoryId;
+  label: string;
+  description: string;
+  extensions: string[];
+  defaultEnabled: boolean;
+}
+
+export const FORMAT_CATEGORIES: FormatCategoryInfo[] = [
+  {
+    id: 'spreadsheet',
+    label: '电子表格',
+    description: 'Excel、ODS、CSV、TSV 多 Sheet 表格与公式',
+    extensions: ['.xlsx', '.xls', '.xlsm', '.xlsb', '.ods', '.csv', '.tsv'],
+    defaultEnabled: true,
+  },
+  {
+    id: 'office',
+    label: '办公文档',
+    description: 'Word、RTF、WPS、PowerPoint 原版排版',
+    extensions: ['.doc', '.docx', '.rtf', '.wps', '.ppt', '.pptx', '.dps'],
+    defaultEnabled: true,
+  },
+  {
+    id: 'pdf',
+    label: 'PDF 文档',
+    description: '内置 pdf.js Canvas 逐页渲染与缩放',
+    extensions: ['.pdf'],
+    defaultEnabled: true,
+  },
+  {
+    id: 'web',
+    label: '网页与 Markdown',
+    description: 'HTML 隔离渲染与 Markdown 排版',
+    extensions: ['.html', '.htm', '.md', '.markdown', '.mdx'],
+    defaultEnabled: true,
+  },
+  {
+    id: 'data',
+    label: '结构化数据',
+    description: 'JSON 树、JSONL 表格、Jupyter Notebook',
+    extensions: ['.json', '.jsonc', '.jsonl', '.ndjson', '.ipynb'],
+    defaultEnabled: true,
+  },
+  {
+    id: 'media',
+    label: '图片与音视频',
+    description: '常见图片、SVG 源码、音频与视频播放',
+    extensions: ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.ico', '.svg', '.mp3', '.wav', '.ogg', '.m4a', '.flac', '.mp4', '.webm'],
+    defaultEnabled: true,
+  },
+  {
+    id: 'archive',
+    label: '压缩包归档',
+    description: 'ZIP/TAR/GZ/7Z/RAR 清单与包内在线预览',
+    extensions: ['.zip', '.jar', '.apk', '.whl', '.vsix', '.tar', '.tgz', '.gz', '.7z', '.rar', '.bz2', '.xz', '.zst'],
+    defaultEnabled: true,
+  },
+  {
+    id: 'database',
+    label: 'SQLite 数据库',
+    description: '只读浏览 SQLite 数据表与分页查询',
+    extensions: ['.sqlite', '.sqlite3', '.db'],
+    defaultEnabled: true,
+  },
+  {
+    id: 'ebook',
+    label: '电子书与邮件',
+    description: 'EPUB 电子书章节阅读、EML 邮件预览',
+    extensions: ['.epub', '.eml'],
+    defaultEnabled: true,
+  },
+  {
+    id: 'subtitle',
+    label: '字幕时间轴',
+    description: 'SRT / WebVTT 字幕时间轴表格预览',
+    extensions: ['.srt', '.vtt'],
+    defaultEnabled: false,
+  },
+];
+
 export type PreviewKind =
   | 'spreadsheet'
   | 'docx'
@@ -12,6 +105,7 @@ export type PreviewKind =
   | 'svg'
   | 'audio'
   | 'video'
+  | 'archive'
   | 'text'
   | 'binary';
 
@@ -197,6 +291,28 @@ export interface TextPayload {
   language: string;
 }
 
+export interface ArchiveEntry {
+  path: string;
+  name: string;
+  isDirectory: boolean;
+  size: number;
+  compressedSize?: number;
+  mtimeMs?: number;
+  kind?: PreviewKind;
+}
+
+export interface ArchivePayload {
+  kind: 'archive';
+  meta: FileMeta;
+  format: string;
+  engine: string;
+  entries: ArchiveEntry[];
+  totalFiles: number;
+  totalDirs: number;
+  totalUncompressedSize: number;
+  truncated: boolean;
+}
+
 export interface BinaryPayload {
   kind: 'binary';
   meta: FileMeta;
@@ -217,6 +333,7 @@ export type PreviewPayload =
   | ImagePayload
   | SvgPayload
   | MediaPayload
+  | ArchivePayload
   | TextPayload
   | BinaryPayload;
 
@@ -238,6 +355,7 @@ export interface PluginState {
   lastDirectory: string;
   recentFiles: RecentFileItem[];
   bookmarks: BookmarkItem[];
+  enabledCategories: Record<FormatCategoryId, boolean>;
 }
 
 export interface LoadFileOptions {

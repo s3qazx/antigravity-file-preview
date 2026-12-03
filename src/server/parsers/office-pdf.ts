@@ -6,6 +6,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { promisify } from 'node:util';
 import type { FileMeta, PdfPayload } from '../../shared/types.js';
+import { SIZE_LIMITS } from '../security.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -59,13 +60,21 @@ function Get-WordApp {
     try { $null = $script:wordApp.Name; return $script:wordApp } catch { $script:wordApp = $null }
   }
   foreach ($progId in @('KWPS.Application', 'WPS.Application', 'Word.Application')) {
+    $app = $null
     try {
       $app = New-Object -ComObject $progId
       $app.Visible = $false
       try { $app.DisplayAlerts = 0 } catch {}
+      $app.AutomationSecurity = 3
+      if ([int]$app.AutomationSecurity -ne 3) { throw 'MACRO_DISABLE_FAILED' }
       $script:wordApp = $app
       return $app
-    } catch {}
+    } catch {
+      if ($app) {
+        try { $app.Quit() } catch {}
+        try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($app) } catch {}
+      }
+    }
   }
   throw 'NO_WORD_COM'
 }
@@ -75,12 +84,20 @@ function Get-PptApp {
     try { $null = $script:pptApp.Name; return $script:pptApp } catch { $script:pptApp = $null }
   }
   foreach ($progId in @('KWPP.Application', 'WPP.Application', 'PowerPoint.Application')) {
+    $app = $null
     try {
       $app = New-Object -ComObject $progId
       try { $app.DisplayAlerts = 1 } catch {}
+      $app.AutomationSecurity = 3
+      if ([int]$app.AutomationSecurity -ne 3) { throw 'MACRO_DISABLE_FAILED' }
       $script:pptApp = $app
       return $app
-    } catch {}
+    } catch {
+      if ($app) {
+        try { $app.Quit() } catch {}
+        try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($app) } catch {}
+      }
+    }
   }
   throw 'NO_PPT_COM'
 }
@@ -177,10 +194,15 @@ class OfficeComWorker {
 
     if (!this.cleanupRegistered) {
       this.cleanupRegistered = true;
-      const onExit = () => this.shutdown();
-      process.once('exit', onExit);
-      process.once('SIGINT', onExit);
-      process.once('SIGTERM', onExit);
+      process.once('exit', () => this.shutdown());
+      process.once('SIGINT', () => {
+        this.shutdown();
+        process.exit(0);
+      });
+      process.once('SIGTERM', () => {
+        this.shutdown();
+        process.exit(0);
+      });
     }
 
     const encoded = Buffer.from(WORKER_PS_SCRIPT, 'utf16le').toString('base64');
@@ -193,20 +215,43 @@ class OfficeComWorker {
       },
     );
     this.proc = proc;
+    // 持续消费 stderr 避免 64KB 管道缓冲写满导致死锁
+    proc.stderr.resume();
 
     this.readyPromise = new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const resolveOnce = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(startTimer);
+        resolve();
+      };
+      const rejectOnce = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(startTimer);
+        reject(err);
+      };
+
       const startTimer = setTimeout(() => {
-        reject(new Error('Office worker startup timeout'));
+        rejectOnce(new Error('Office worker startup timeout'));
         this.shutdown();
       }, 10_000);
+
+      proc.once('error', (err) => {
+        if (this.proc === proc) {
+          this.proc = null;
+          this.readyPromise = null;
+        }
+        rejectOnce(err);
+      });
 
       const rl = readline.createInterface({ input: proc.stdout });
       rl.on('line', (line) => {
         try {
           const msg = JSON.parse(line) as { ready?: boolean; id?: number; ok?: boolean };
           if (msg.ready) {
-            clearTimeout(startTimer);
-            resolve();
+            resolveOnce();
             return;
           }
           if (typeof msg.id === 'number') {
@@ -222,15 +267,17 @@ class OfficeComWorker {
         }
       });
 
-      proc.once('exit', () => {
-        clearTimeout(startTimer);
-        for (const req of this.pending.values()) {
-          clearTimeout(req.timer);
-          req.resolve(false);
+      proc.once('exit', (code) => {
+        rejectOnce(new Error(`Office worker exited before ready (code=${code ?? 'null'})`));
+        if (this.proc === proc) {
+          for (const req of this.pending.values()) {
+            clearTimeout(req.timer);
+            req.resolve(false);
+          }
+          this.pending.clear();
+          this.proc = null;
+          this.readyPromise = null;
         }
-        this.pending.clear();
-        this.proc = null;
-        this.readyPromise = null;
       });
     });
 
@@ -314,11 +361,12 @@ async function tryConvertWithLibreOffice(srcPath: string, outDir: string): Promi
   const baseName = path.basename(srcPath, path.extname(srcPath));
   const expectedPdf = path.join(outDir, `${baseName}.pdf`);
 
+  const profileUri = `file:///${path.join(outDir, 'lo-profile').replace(/\\/g, '/')}`;
   for (const bin of bins) {
     try {
       await execFileAsync(
         bin,
-        ['--headless', '--convert-to', 'pdf', '--outdir', outDir, srcPath],
+        [`-env:UserInstallation=${profileUri}`, '--headless', '--convert-to', 'pdf', '--outdir', outDir, srcPath],
         { timeout: CONVERT_TIMEOUT_MS, windowsHide: true },
       );
       const st = await fs.stat(expectedPdf);
@@ -390,7 +438,10 @@ export async function tryConvertOfficeToPdf(
     }
 
     const st = await fs.stat(producedPath);
-    if (!st.isFile() || st.size === 0) return null;
+    if (!st.isFile() || st.size === 0 || st.size > SIZE_LIMITS.PDF) {
+      await fs.unlink(producedPath).catch(() => {});
+      return null;
+    }
 
     await fs.rename(producedPath, cachedPdfPath).catch(async () => {
       await fs.copyFile(producedPath!, cachedPdfPath);

@@ -16,8 +16,9 @@ interface CachedWorkbook {
   accessedAt: number;
 }
 
-const MAX_CACHE_ENTRIES = 6;
+const MAX_CACHE_ENTRIES = 3;
 const workbookCache = new Map<string, CachedWorkbook>();
+const zhCollator = new Intl.Collator('zh-CN', { numeric: true });
 
 function colIndexToLetter(index: number): string {
   let n = index;
@@ -179,51 +180,69 @@ export async function parseSpreadsheet(
     headers.push(val || colIndexToLetter(c));
   }
 
-  // 构建数据行（跳过表头第 0 行）
+  // 构建数据行（跳过表头第 0 行）：无搜索且无排序时仅格式化当前页，避免大表全量遍历
   const dataRowCount = Math.max(0, totalRawRows - 1);
-  const allRows: SpreadsheetCell[][] = [];
-  for (let r = 1; r < totalRawRows; r++) {
-    const row: SpreadsheetCell[] = [];
-    for (let c = 0; c < maxCols; c++) {
-      const addr = XLSX.utils.encode_cell({ r: range.s.r + r, c: range.s.c + c });
-      row.push(formatCellValue(ws[addr]));
-    }
-    allRows.push(row);
-  }
+  let filteredRows = dataRowCount;
+  let page = requestedPage;
+  let startIdx = 0;
+  let pageRows: SpreadsheetCell[][] = [];
 
-  // 过滤
-  let workingRows = allRows;
-  if (search) {
-    const lower = search.toLowerCase();
-    workingRows = workingRows.filter((row) =>
-      row.some(
-        (cell) =>
-          cell.v.toLowerCase().includes(lower) ||
-          (cell.f && cell.f.toLowerCase().includes(lower)),
-      ),
-    );
-  }
-
-  // 排序
-  if (sortCol !== null && sortDir && sortCol >= 0 && sortCol < maxCols) {
-    const dirFactor = sortDir === 'asc' ? 1 : -1;
-    workingRows = [...workingRows].sort((a, b) => {
-      const av = a[sortCol]?.v ?? '';
-      const bv = b[sortCol]?.v ?? '';
-      const an = Number(av.replace(/,/g, ''));
-      const bn = Number(bv.replace(/,/g, ''));
-      if (av !== '' && bv !== '' && Number.isFinite(an) && Number.isFinite(bn)) {
-        return (an - bn) * dirFactor;
+  if (!search && (sortCol === null || !sortDir || sortCol < 0 || sortCol >= maxCols)) {
+    const totalPages = Math.max(1, Math.ceil(dataRowCount / pageSize));
+    page = Math.min(requestedPage, totalPages);
+    startIdx = (page - 1) * pageSize;
+    const endIdx = Math.min(dataRowCount, startIdx + pageSize);
+    for (let r = 1 + startIdx; r < 1 + endIdx; r++) {
+      const row: SpreadsheetCell[] = [];
+      for (let c = 0; c < maxCols; c++) {
+        const addr = XLSX.utils.encode_cell({ r: range.s.r + r, c: range.s.c + c });
+        row.push(formatCellValue(ws[addr]));
       }
-      return av.localeCompare(bv, 'zh-CN', { numeric: true }) * dirFactor;
-    });
-  }
+      pageRows.push(row);
+    }
+  } else {
+    const allRows: SpreadsheetCell[][] = [];
+    for (let r = 1; r < totalRawRows; r++) {
+      const row: SpreadsheetCell[] = [];
+      for (let c = 0; c < maxCols; c++) {
+        const addr = XLSX.utils.encode_cell({ r: range.s.r + r, c: range.s.c + c });
+        row.push(formatCellValue(ws[addr]));
+      }
+      allRows.push(row);
+    }
 
-  const filteredRows = workingRows.length;
-  const totalPages = Math.max(1, Math.ceil(filteredRows / pageSize));
-  const page = Math.min(requestedPage, totalPages);
-  const startIdx = (page - 1) * pageSize;
-  const pageRows = workingRows.slice(startIdx, startIdx + pageSize);
+    let workingRows = allRows;
+    if (search) {
+      const lower = search.toLowerCase();
+      workingRows = workingRows.filter((row) =>
+        row.some(
+          (cell) =>
+            cell.v.toLowerCase().includes(lower) ||
+            (cell.f && cell.f.toLowerCase().includes(lower)),
+        ),
+      );
+    }
+
+    if (sortCol !== null && sortDir && sortCol >= 0 && sortCol < maxCols) {
+      const dirFactor = sortDir === 'asc' ? 1 : -1;
+      workingRows = [...workingRows].sort((a, b) => {
+        const av = a[sortCol]?.v ?? '';
+        const bv = b[sortCol]?.v ?? '';
+        const an = Number(av.replace(/,/g, ''));
+        const bn = Number(bv.replace(/,/g, ''));
+        if (av !== '' && bv !== '' && Number.isFinite(an) && Number.isFinite(bn)) {
+          return (an - bn) * dirFactor;
+        }
+        return zhCollator.compare(av, bv) * dirFactor;
+      });
+    }
+
+    filteredRows = workingRows.length;
+    const totalPages = Math.max(1, Math.ceil(filteredRows / pageSize));
+    page = Math.min(requestedPage, totalPages);
+    startIdx = (page - 1) * pageSize;
+    pageRows = workingRows.slice(startIdx, startIdx + pageSize);
+  }
 
   // 仅在未过滤且未排序时映射当前页的合并单元格
   const merges: SheetMerge[] = [];

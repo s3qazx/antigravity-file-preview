@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import JSZip from 'jszip';
 import * as XLSX from 'xlsx';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -91,6 +92,56 @@ async function generateSamples() {
     ),
     'utf-8',
   );
+
+  // 4. 生成 .zip 测试样本（内含文件夹、json 与 markdown）
+  const zip = new JSZip();
+  zip.file('docs/readme.md', '# ZIP 包内文档\n\n支持直接点开预览！');
+  zip.file('data/config.json', JSON.stringify({ ok: true, version: '1.2.0' }, null, 2));
+  const zipBuf = await zip.generateAsync({ type: 'nodebuffer' });
+  await fs.writeFile(path.join(samplesDir, 'demo-archive.zip'), zipBuf);
+
+  // 5. 生成 .srt 字幕样本（用于测试默认关闭分类的按需开关与排序）
+  await fs.writeFile(
+    path.join(samplesDir, 'demo.srt'),
+    `1\n00:00:01,000 --> 00:00:04,000\n欢迎使用 Antigravity File Preview\n\n2\n00:00:04,500 --> 00:00:08,000\n支持按分类开关按需加载解析器\n`,
+    'utf-8',
+  );
+
+  // 6. 生成 multipart + base64 编码的 .eml 邮件样本
+  const b64Body = Buffer.from('<p>你好，这是 Base64 编码的 HTML 邮件正文！</p>', 'utf-8').toString('base64');
+  await fs.writeFile(
+    path.join(samplesDir, 'demo.eml'),
+    [
+      'From: Alice <alice@example.com>',
+      'To: Bob <bob@example.com>',
+      'Subject: =?UTF-8?B?5rWL6K+V576k5Lu2?=',
+      'Date: Thu, 03 Dec 2026 10:00:00 +0800',
+      'Content-Type: multipart/alternative; boundary="bnd123"',
+      '',
+      '--bnd123',
+      'Content-Type: text/html; charset="utf-8"',
+      'Content-Transfer-Encoding: base64',
+      '',
+      b64Body,
+      '--bnd123--',
+    ].join('\r\n'),
+    'utf-8',
+  );
+
+  // 7. 若当前 Node 支持内置 node:sqlite，生成 .sqlite 测试样本
+  try {
+    const sqlite = await import('node:sqlite');
+    if (sqlite?.DatabaseSync) {
+      const dbPath = path.join(samplesDir, 'demo.sqlite');
+      await fs.rm(dbPath, { force: true });
+      const db = new sqlite.DatabaseSync(dbPath);
+      db.exec('CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT, price INTEGER);');
+      db.exec("INSERT INTO items (name, price) VALUES ('Keyboard', 599), ('Mouse', 199);");
+      db.close();
+    }
+  } catch {
+    // 低版本 Node 跳过 sqlite 样本
+  }
 }
 
 async function runTests() {
@@ -165,12 +216,86 @@ async function runTests() {
     assert.equal(nbPayload?.kind, 'ipynb');
     assert.equal(nbPayload?.cells?.length, 2);
 
-    // 7. 验证安全拦截（禁止读取 .env）
+    // 7. 验证 ZIP 压缩包列表与包内文件安全提取预览
+    const zipPath = path.join(samplesDir, 'demo-archive.zip');
+    const zipRes = await client.callTool({ name: 'app_load_file', arguments: { path: zipPath } });
+    const zipPayload = zipRes.structuredContent?.payload;
+    assert.equal(zipPayload?.kind, 'archive');
+    assert.equal(zipPayload?.totalFiles, 2);
+
+    const innerRes = await client.callTool({
+      name: 'app_load_archive_entry',
+      arguments: { archivePath: zipPath, entryPath: 'data/config.json' },
+    });
+    assert.equal(innerRes.isError, undefined);
+    assert.equal(innerRes.structuredContent?.payload?.kind, 'json');
+    assert.equal(innerRes.structuredContent?.payload?.parsed?.version, '1.2.0');
+
+    // 防 Zip Slip 与参数注入校验
+    const slipRes = await client.callTool({
+      name: 'app_load_archive_entry',
+      arguments: { archivePath: zipPath, entryPath: '../secret.txt' },
+    });
+    assert.equal(slipRes.isError, true, 'Zip Slip path must be blocked');
+
+    const argInjRes = await client.callTool({
+      name: 'app_load_archive_entry',
+      arguments: { archivePath: zipPath, entryPath: '--checkpoint-action=exec=id' },
+    });
+    assert.equal(argInjRes.isError, true, 'Leading-dash entryPath must be blocked');
+
+    // 8. 验证分类开关拦截、按需开启与字幕排序（subtitle 默认关闭）
+    const srtPath = path.join(samplesDir, 'demo.srt');
+    const srtBlocked = await client.callTool({ name: 'app_load_file', arguments: { path: srtPath } });
+    assert.equal(srtBlocked.isError, true);
+    assert.equal(srtBlocked.structuredContent?.disabledCategoryId, 'subtitle');
+
+    const toggleRes = await client.callTool({
+      name: 'app_set_category',
+      arguments: { categoryId: 'subtitle', enabled: true },
+    });
+    assert.equal(toggleRes.isError, undefined);
+
+    const srtOk = await client.callTool({
+      name: 'app_load_file',
+      arguments: { path: srtPath, sortCol: 0, sortDir: 'desc' },
+    });
+    assert.equal(srtOk.isError, undefined);
+    assert.equal(srtOk.structuredContent?.payload?.kind, 'spreadsheet');
+    assert.equal(srtOk.structuredContent?.payload?.totalRows, 2);
+    assert.equal(srtOk.structuredContent?.payload?.rows?.[0]?.[0]?.v, '2');
+
+    // 9. 验证 multipart/base64 EML 邮件解析
+    const emlPath = path.join(samplesDir, 'demo.eml');
+    const emlRes = await client.callTool({ name: 'app_load_file', arguments: { path: emlPath } });
+    assert.equal(emlRes.isError, undefined);
+    assert.ok(String(emlRes.structuredContent?.payload?.html).includes('Base64 编码的 HTML 邮件正文'));
+
+    // 10. 验证 SQLite 只读查表（Node 22.5+）
+    const dbPath = path.join(samplesDir, 'demo.sqlite');
+    const hasDb = await fs.access(dbPath).then(() => true).catch(() => false);
+    if (hasDb) {
+      const dbRes = await client.callTool({ name: 'app_load_file', arguments: { path: dbPath } });
+      assert.equal(dbRes.isError, undefined);
+      assert.equal(dbRes.structuredContent?.payload?.kind, 'spreadsheet');
+      assert.equal(dbRes.structuredContent?.payload?.activeSheet, 'items');
+      assert.equal(dbRes.structuredContent?.payload?.totalRows, 2);
+    }
+
+    // 11. 验证安全拦截（禁止读取 .env 及 Windows NTFS ADS）
     const envRes = await client.callTool({
       name: 'app_load_file',
       arguments: { path: path.join(samplesDir, '.env') },
     });
     assert.equal(envRes.isError, true, '.env must be blocked by security policy');
+
+    if (process.platform === 'win32') {
+      const adsRes = await client.callTool({
+        name: 'app_load_file',
+        arguments: { path: `${path.join(samplesDir, '.env')}::$DATA` },
+      });
+      assert.equal(adsRes.isError, true, 'Windows ADS path must be blocked');
+    }
 
     console.log('ALL E2E CHECKS PASSED!');
   } finally {

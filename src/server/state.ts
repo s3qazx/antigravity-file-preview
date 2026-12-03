@@ -1,10 +1,38 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { BookmarkItem, FileMeta, PluginState, RecentFileItem } from '../shared/types.js';
+import {
+  type BookmarkItem,
+  type FileMeta,
+  FORMAT_CATEGORIES,
+  type FormatCategoryId,
+  type PluginState,
+  type RecentFileItem,
+} from '../shared/types.js';
 
 const MAX_RECENT_FILES = 20;
 const MAX_BOOKMARKS = 12;
+
+export function buildDefaultEnabledCategories(): Record<FormatCategoryId, boolean> {
+  const map = {} as Record<FormatCategoryId, boolean>;
+  for (const cat of FORMAT_CATEGORIES) {
+    map[cat.id] = cat.defaultEnabled;
+  }
+  return map;
+}
+
+function normalizeEnabledCategories(
+  raw?: Partial<Record<FormatCategoryId, boolean>>,
+): Record<FormatCategoryId, boolean> {
+  const defaults = buildDefaultEnabledCategories();
+  if (!raw || typeof raw !== 'object') return defaults;
+  for (const cat of FORMAT_CATEGORIES) {
+    if (typeof raw[cat.id] === 'boolean') {
+      defaults[cat.id] = raw[cat.id]!;
+    }
+  }
+  return defaults;
+}
 
 async function detectDefaultBookmarks(): Promise<BookmarkItem[]> {
   const home = os.homedir();
@@ -55,6 +83,7 @@ export class StateStore {
         lastDirectory: parsed.lastDirectory || parsed.defaultDirectory || this.fallbackDir,
         recentFiles: Array.isArray(parsed.recentFiles) ? parsed.recentFiles.slice(0, MAX_RECENT_FILES) : [],
         bookmarks,
+        enabledCategories: normalizeEnabledCategories(parsed.enabledCategories),
       };
     } catch {
       const bookmarks = await detectDefaultBookmarks();
@@ -63,6 +92,7 @@ export class StateStore {
         lastDirectory: bookmarks[0]?.path || this.fallbackDir,
         recentFiles: [],
         bookmarks,
+        enabledCategories: buildDefaultEnabledCategories(),
       };
     }
   }
@@ -113,5 +143,15 @@ export class StateStore {
     }
     await this.save(state);
     return { state, added };
+  }
+
+  async setCategoryEnabled(
+    categoryId: FormatCategoryId,
+    enabled: boolean,
+  ): Promise<PluginState> {
+    const state = await this.load();
+    state.enabledCategories[categoryId] = enabled;
+    await this.save(state);
+    return state;
   }
 }

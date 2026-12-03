@@ -1,12 +1,17 @@
 {
   "name": "antigravity-file-preview",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Antigravity MCP App plugin for previewing xlsx, docx, pptx, pdf, html, markdown, json, ipynb, and media files in the side pane.",
   "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
   "scripts": {
+    "typecheck": "tsc --noEmit",
     "build:ui": "vite build",
     "build:server": "node scripts/build-server.mjs",
     "build": "npm run build:ui && npm run build:server",
+    "test": "node scripts/test-e2e.mjs",
     "deploy": "node scripts/deploy-plugin.mjs"
   },
   "dependencies": {

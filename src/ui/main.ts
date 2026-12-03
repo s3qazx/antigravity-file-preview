@@ -4,20 +4,23 @@ import {
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
 import { z } from 'zod';
-import type {
-  ListDirResult,
-  LoadFileOptions,
-  PluginState,
-  PreviewPayload,
+import {
+  FORMAT_CATEGORIES,
+  type FormatCategoryId,
+  type ListDirResult,
+  type LoadFileOptions,
+  type PluginState,
+  type PreviewPayload,
 } from '../shared/types.js';
+import { renderArchive } from './renderers/archive.js';
 import { renderDocx, renderHtml, renderMarkdown, renderPptx } from './renderers/documents.js';
 import { renderBinary, renderImage, renderMedia, renderSvg, renderText } from './renderers/media.js';
-import { renderPdf } from './renderers/pdf.js';
+import { type PdfRenderHandle, renderPdf } from './renderers/pdf.js';
 import { renderSpreadsheet } from './renderers/spreadsheet.js';
 import { renderIpynb, renderJson, renderJsonl } from './renderers/structured.js';
 import { formatBytes, kindIcon } from './renderers/utils.js';
 
-const app = new App({ name: 'file-preview', version: '1.0.0' }, {});
+const app = new App({ name: 'file-preview', version: '1.2.0' }, {});
 const urlParams = new URLSearchParams(window.location.search);
 const sidecarToken = urlParams.get('token');
 const isSidecarMode = window.location.protocol === 'plugin:' || Boolean(sidecarToken);
@@ -54,9 +57,14 @@ const els = {
   btnToggleDrawer: document.getElementById('btn-toggle-drawer') as HTMLButtonElement,
   currentBadge: document.getElementById('current-badge') as HTMLSpanElement,
   currentFilename: document.getElementById('current-filename') as HTMLSpanElement,
+  btnCopyPath: document.getElementById('btn-copy-path') as HTMLButtonElement,
   btnRefresh: document.getElementById('btn-refresh') as HTMLButtonElement,
   btnAttachCtx: document.getElementById('btn-attach-ctx') as HTMLButtonElement,
   btnOpenEditor: document.getElementById('btn-open-editor') as HTMLButtonElement,
+  btnSettings: document.getElementById('btn-settings') as HTMLButtonElement,
+  settingsModal: document.getElementById('settings-modal') as HTMLDivElement,
+  btnCloseSettings: document.getElementById('btn-close-settings') as HTMLButtonElement,
+  categoryList: document.getElementById('category-list') as HTMLDivElement,
   pathForm: document.getElementById('path-form') as HTMLFormElement,
   pathInput: document.getElementById('path-input') as HTMLInputElement,
   openTabsBar: document.getElementById('open-tabs-bar') as HTMLDivElement,
@@ -81,11 +89,16 @@ const els = {
 interface OpenTab {
   path: string;
   name: string;
-  payload: PreviewPayload;
+  kind: PreviewPayload['kind'];
+  /** 仅缓存轻量级文本/表格 payload；PDF/媒体类只存路径，切换时从后端缓存重读以防内存膨胀 */
+  payload?: PreviewPayload;
   loadOptions: LoadFileOptions;
 }
 
 const MAX_OPEN_TABS = 12;
+const STORAGE_DRAWER_WIDTH = 'fp_drawer_width';
+const STORAGE_DRAWER_COLLAPSED = 'fp_drawer_collapsed';
+const STORAGE_OPEN_TABS = 'fp_open_tabs';
 
 let currentState: PluginState | null = null;
 let currentDirListing: ListDirResult | null = null;
@@ -93,16 +106,96 @@ let currentPayload: PreviewPayload | null = null;
 let currentLoadOptions: LoadFileOptions | null = null;
 let openTabs: OpenTab[] = [];
 let getContextSummary: (() => string) | null = null;
+let activePdfHandle: PdfRenderHandle | null = null;
 let canUpdateModelContext = false;
 let toastTimer: number | null = null;
+let loadRequestSeq = 0;
+
+function samePath(a: string | undefined, b: string | undefined): boolean {
+  if (!a || !b) return false;
+  if (/^[a-zA-Z]:[\\/]/.test(a) || /^[a-zA-Z]:[\\/]/.test(b)) {
+    return a.toLowerCase() === b.toLowerCase();
+  }
+  return a === b;
+}
+
+function setViewerStatus(className: 'loading-state' | 'error-state', title: string, detail?: string): void {
+  els.viewerRoot.innerHTML = '';
+  const box = document.createElement('div');
+  box.className = className;
+  if (detail !== undefined) {
+    const strong = document.createElement('strong');
+    strong.textContent = title;
+    const p = document.createElement('p');
+    p.className = 'muted';
+    p.textContent = detail;
+    box.append(strong, p);
+  } else {
+    box.className = `${className} muted`;
+    box.textContent = title;
+  }
+  els.viewerRoot.appendChild(box);
+}
+
+function disposeActiveRenderer(): void {
+  if (activePdfHandle) {
+    activePdfHandle.dispose();
+    activePdfHandle = null;
+  }
+}
+
+function saveUiPrefs(): void {
+  try {
+    if (els.drawer.style.width) {
+      localStorage.setItem(STORAGE_DRAWER_WIDTH, els.drawer.style.width);
+    }
+    localStorage.setItem(
+      STORAGE_DRAWER_COLLAPSED,
+      els.drawer.classList.contains('collapsed') ? '1' : '0',
+    );
+    const persistedTabs = openTabs.map((t) => ({
+      path: t.path,
+      name: t.name,
+      kind: t.kind,
+      loadOptions: t.loadOptions,
+    }));
+    localStorage.setItem(STORAGE_OPEN_TABS, JSON.stringify(persistedTabs));
+  } catch {
+    // 隔离 iframe 中 localStorage 可能不可用，静默忽略
+  }
+}
+
+function restoreUiPrefs(): void {
+  try {
+    const w = localStorage.getItem(STORAGE_DRAWER_WIDTH);
+    if (w && /^\d+px$/.test(w)) els.drawer.style.width = w;
+    if (localStorage.getItem(STORAGE_DRAWER_COLLAPSED) === '1') {
+      els.drawer.classList.add('collapsed');
+    }
+    const rawTabs = localStorage.getItem(STORAGE_OPEN_TABS);
+    if (rawTabs) {
+      const parsed = JSON.parse(rawTabs) as OpenTab[];
+      if (Array.isArray(parsed)) {
+        openTabs = parsed
+          .filter((t) => t && typeof t.path === 'string' && typeof t.name === 'string')
+          .slice(0, MAX_OPEN_TABS);
+        renderOpenTabs();
+      }
+    }
+  } catch {
+    // 静默忽略
+  }
+}
 
 function renderEmptyHome(): void {
+  disposeActiveRenderer();
   currentPayload = null;
   currentLoadOptions = null;
   getContextSummary = null;
   els.currentFilename.textContent = '文件预览器';
   els.currentFilename.title = '';
   els.currentBadge.classList.add('hidden');
+  els.btnCopyPath.classList.add('hidden');
   els.btnRefresh.classList.add('hidden');
   els.btnOpenEditor.classList.add('hidden');
   els.btnAttachCtx.classList.add('hidden');
@@ -110,8 +203,8 @@ function renderEmptyHome(): void {
     <div class="empty-state">
       <div class="empty-icon">📂</div>
       <h2>侧边栏多格式文件预览</h2>
-      <p>支持 <code>xlsx / xls / csv</code>、<code>doc / docx / rtf</code>、<code>ppt / pptx</code>、<code>pdf</code>、<code>html</code>、<code>markdown</code>、<code>json / ipynb</code> 及图片音视频。</p>
-      <p class="muted">从左侧目录或收藏栏选择文件，支持同时打开多个标签页秒切。</p>
+      <p>支持 <code>xlsx / xls / csv</code>、<code>doc / docx / rtf</code>、<code>ppt / pptx</code>、<code>pdf</code>、<code>html</code>、<code>markdown</code>、<code>json / ipynb</code>、<code>zip / 7z / rar</code>、<code>sqlite</code>、<code>epub / eml</code> 及音视频。</p>
+      <p class="muted">右上角「⚙ 格式」可按需开关各分类解析器，支持多标签页与快捷键操作。</p>
     </div>`;
 }
 
@@ -124,13 +217,13 @@ function renderOpenTabs(): void {
   els.openTabsBar.classList.remove('hidden');
 
   for (const tab of openTabs) {
-    const isActive = currentPayload?.meta.path.toLowerCase() === tab.path.toLowerCase();
+    const isActive = samePath(currentPayload?.meta.path, tab.path);
     const tabEl = document.createElement('div');
     tabEl.className = `file-tab${isActive ? ' active' : ''}`;
     tabEl.title = tab.path;
 
     const iconSpan = document.createElement('span');
-    iconSpan.textContent = kindIcon(tab.payload.kind);
+    iconSpan.textContent = kindIcon(tab.kind);
 
     const labelSpan = document.createElement('span');
     labelSpan.className = 'file-tab-label';
@@ -142,14 +235,19 @@ function renderOpenTabs(): void {
     closeBtn.title = '关闭标签页';
     closeBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      const idx = openTabs.findIndex((t) => t.path.toLowerCase() === tab.path.toLowerCase());
+      const idx = openTabs.findIndex((t) => samePath(t.path, tab.path));
       if (idx < 0) return;
       openTabs.splice(idx, 1);
+      saveUiPrefs();
       if (isActive) {
         const nextTab = openTabs[idx] ?? openTabs[idx - 1];
         if (nextTab) {
-          currentLoadOptions = nextTab.loadOptions;
-          renderPayload(nextTab.payload);
+          if (nextTab.payload) {
+            currentLoadOptions = nextTab.loadOptions;
+            renderPayload(nextTab.payload);
+          } else {
+            void loadFile(nextTab.loadOptions);
+          }
         } else {
           renderEmptyHome();
           renderOpenTabs();
@@ -162,21 +260,29 @@ function renderOpenTabs(): void {
     tabEl.append(iconSpan, labelSpan, closeBtn);
     tabEl.addEventListener('click', () => {
       if (!isActive) {
-        currentLoadOptions = tab.loadOptions;
-        renderPayload(tab.payload);
+        if (tab.payload) {
+          currentLoadOptions = tab.loadOptions;
+          renderPayload(tab.payload);
+        } else {
+          void loadFile(tab.loadOptions);
+        }
       }
     });
     els.openTabsBar.appendChild(tabEl);
   }
 }
 
+function isHeavyPayload(payload: PreviewPayload): boolean {
+  return payload.kind === 'pdf' || payload.kind === 'video' || payload.kind === 'audio' || payload.kind === 'image';
+}
+
 function upsertOpenTab(payload: PreviewPayload, loadOptions: LoadFileOptions): void {
-  const key = payload.meta.path.toLowerCase();
-  const idx = openTabs.findIndex((t) => t.path.toLowerCase() === key);
+  const idx = openTabs.findIndex((t) => samePath(t.path, payload.meta.path));
   const entry: OpenTab = {
     path: payload.meta.path,
     name: payload.meta.name,
-    payload,
+    kind: payload.kind,
+    payload: isHeavyPayload(payload) ? undefined : payload,
     loadOptions,
   };
   if (idx >= 0) {
@@ -188,6 +294,7 @@ function upsertOpenTab(payload: PreviewPayload, loadOptions: LoadFileOptions): v
     }
   }
   renderOpenTabs();
+  saveUiPrefs();
 }
 
 function renderBookmarkBar(): void {
@@ -236,10 +343,18 @@ function renderRecentList(): void {
   }
   for (const item of items) {
     const btn = document.createElement('button');
-    btn.className = `file-item${currentPayload?.meta.path === item.path ? ' active' : ''}`;
+    btn.className = `file-item${samePath(currentPayload?.meta.path, item.path) ? ' active' : ''}`;
     btn.title = item.path;
-    btn.innerHTML = `<span class="file-item-icon">${kindIcon(item.kind)}</span><span class="file-item-name"></span><span class="file-item-meta">${item.ext || item.kind}</span>`;
-    (btn.querySelector('.file-item-name') as HTMLElement).textContent = item.name;
+    const iconEl = document.createElement('span');
+    iconEl.className = 'file-item-icon';
+    iconEl.textContent = kindIcon(item.kind);
+    const nameEl = document.createElement('span');
+    nameEl.className = 'file-item-name';
+    nameEl.textContent = item.name;
+    const metaEl = document.createElement('span');
+    metaEl.className = 'file-item-meta';
+    metaEl.textContent = item.ext || item.kind;
+    btn.append(iconEl, nameEl, metaEl);
     btn.addEventListener('click', () => {
       void loadFile({ path: item.path });
     });
@@ -319,13 +434,21 @@ async function browseDirectory(directory?: string, filter?: string): Promise<voi
   }
 }
 
-function renderPayload(payload: PreviewPayload): void {
+interface ArchiveContext {
+  archivePath: string;
+  archiveName: string;
+  entryPath: string;
+}
+
+function renderPayload(payload: PreviewPayload, archiveCtx?: ArchiveContext): void {
+  disposeActiveRenderer();
   currentPayload = payload;
   els.currentFilename.textContent = payload.meta.name;
   els.currentFilename.title = payload.meta.path;
   els.currentBadge.textContent = (payload.meta.ext.replace(/^\./, '') || payload.kind).toUpperCase();
   els.currentBadge.classList.remove('hidden');
   els.pathInput.value = payload.meta.path;
+  els.btnCopyPath.classList.remove('hidden');
   els.btnRefresh.classList.remove('hidden');
   els.btnOpenEditor.classList.toggle('hidden', isSidecarMode);
   els.btnAttachCtx.classList.toggle('hidden', !canUpdateModelContext);
@@ -345,9 +468,11 @@ function renderPayload(payload: PreviewPayload): void {
     case 'pptx':
       getContextSummary = renderPptx(els.viewerRoot, payload);
       break;
-    case 'pdf':
-      getContextSummary = renderPdf(els.viewerRoot, payload);
+    case 'pdf': {
+      activePdfHandle = renderPdf(els.viewerRoot, payload);
+      getContextSummary = activePdfHandle.getSummary;
       break;
+    }
     case 'html':
       getContextSummary = renderHtml(els.viewerRoot, payload);
       break;
@@ -373,6 +498,13 @@ function renderPayload(payload: PreviewPayload): void {
     case 'video':
       getContextSummary = renderMedia(els.viewerRoot, payload);
       break;
+    case 'archive':
+      getContextSummary = renderArchive(els.viewerRoot, payload, {
+        onOpenEntry: (archivePath, entryPath) => {
+          void loadArchiveEntry(archivePath, entryPath);
+        },
+      });
+      break;
     case 'text':
       getContextSummary = renderText(els.viewerRoot, payload);
       break;
@@ -381,13 +513,150 @@ function renderPayload(payload: PreviewPayload): void {
       break;
   }
 
+  // 若当前正在预览压缩包内部文件，在顶部插入返回压缩包的快捷导航栏
+  if (archiveCtx) {
+    const bar = document.createElement('div');
+    bar.className = 'sub-toolbar';
+    bar.style.background = 'var(--bg-info)';
+    const left = document.createElement('div');
+    left.className = 'sub-toolbar-group';
+    const backBtn = document.createElement('button');
+    backBtn.className = 'btn btn-primary';
+    backBtn.textContent = `← 返回 ${archiveCtx.archiveName}`;
+    backBtn.addEventListener('click', () => {
+      void loadFile({ path: archiveCtx.archivePath });
+    });
+    const label = document.createElement('span');
+    label.style.fontSize = '12px';
+    label.style.color = 'var(--text-info)';
+    label.textContent = `📦 ${archiveCtx.entryPath}`;
+    left.append(backBtn, label);
+    bar.appendChild(left);
+    els.viewerRoot.prepend(bar);
+  }
+
   // 窄屏下打开文件自动折叠目录抽屉，给预览区留足空间
   if (window.innerWidth < 720) {
     els.drawer.classList.add('collapsed');
   }
-  upsertOpenTab(payload, currentLoadOptions ?? { path: payload.meta.path });
+  if (!archiveCtx) {
+    upsertOpenTab(payload, currentLoadOptions ?? { path: payload.meta.path });
+  }
   renderDirListing();
   renderRecentList();
+}
+
+async function loadArchiveEntry(archivePath: string, entryPath: string): Promise<void> {
+  const seq = ++loadRequestSeq;
+  setViewerStatus('loading-state', `正在从压缩包提取 ${entryPath}...`);
+  try {
+    const res = await callBackend('app_load_archive_entry', { archivePath, entryPath });
+    if (seq !== loadRequestSeq) return;
+    const sc = (res.structuredContent ?? {}) as Record<string, unknown>;
+    if (res.isError || sc.error) {
+      if (typeof sc.disabledCategoryId === 'string') {
+        renderDisabledCategoryState(
+          sc.disabledCategoryId as FormatCategoryId,
+          String(sc.disabledCategoryLabel || sc.disabledCategoryId),
+          () => void loadArchiveEntry(archivePath, entryPath),
+        );
+        return;
+      }
+      const errMsg = String(sc.error || '提取压缩包条目失败');
+      setViewerStatus('error-state', '无法预览包内文件', errMsg);
+      showToast(errMsg, true);
+      return;
+    }
+    const payload = sc.payload as PreviewPayload;
+    const archiveCtx = sc.archiveContext as ArchiveContext | undefined;
+    currentLoadOptions = { path: payload.meta.path };
+    renderPayload(payload, archiveCtx);
+  } catch (err) {
+    if (seq !== loadRequestSeq) return;
+    const msg = err instanceof Error ? err.message : String(err);
+    setViewerStatus('error-state', '提取异常', msg);
+    showToast(msg, true);
+  }
+}
+
+function renderCategorySettings(): void {
+  els.categoryList.innerHTML = '';
+  const enabledMap = currentState?.enabledCategories;
+
+  for (const cat of FORMAT_CATEGORIES) {
+    const isEnabled = enabledMap ? enabledMap[cat.id] !== false : cat.defaultEnabled;
+    const row = document.createElement('div');
+    row.className = 'category-row';
+
+    const info = document.createElement('div');
+    info.className = 'category-info';
+    info.innerHTML = `<div class="category-title">${cat.label}</div><div class="muted" style="font-size:11px;">${cat.description}</div><div class="category-exts">${cat.extensions.join(' ')}</div>`;
+
+    const label = document.createElement('label');
+    label.className = 'toggle-switch';
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.checked = isEnabled;
+    const slider = document.createElement('span');
+    slider.className = 'toggle-slider';
+
+    input.addEventListener('change', async () => {
+      const nextVal = input.checked;
+      try {
+        const res = await callBackend('app_set_category', {
+          categoryId: cat.id,
+          enabled: nextVal,
+        });
+        const sc = (res.structuredContent ?? {}) as Record<string, unknown>;
+        if (!res.isError && sc.state) {
+          currentState = sc.state as PluginState;
+          showToast(`${cat.label}：已${nextVal ? '开启' : '关闭'}`);
+        } else {
+          input.checked = !nextVal;
+          showToast(String(sc.error || '更新失败'), true);
+        }
+      } catch {
+        input.checked = !nextVal;
+      }
+    });
+
+    label.append(input, slider);
+    row.append(info, label);
+    els.categoryList.appendChild(row);
+  }
+}
+
+function renderDisabledCategoryState(
+  categoryId: FormatCategoryId,
+  categoryLabel: string,
+  retryAction: () => void,
+): void {
+  disposeActiveRenderer();
+  els.viewerRoot.innerHTML = '';
+  const box = document.createElement('div');
+  box.className = 'empty-state';
+  const icon = document.createElement('div');
+  icon.className = 'empty-icon';
+  icon.textContent = '🔒';
+  const heading = document.createElement('h3');
+  heading.textContent = `格式分类「${categoryLabel}」已关闭`;
+  const desc = document.createElement('p');
+  desc.className = 'muted';
+  desc.textContent = '按需加载策略下，已关闭分类的解析器不会被加载。';
+  const btn = document.createElement('button');
+  btn.className = 'btn btn-primary';
+  btn.textContent = `开启「${categoryLabel}」并立即预览`;
+  btn.addEventListener('click', async () => {
+    const res = await callBackend('app_set_category', { categoryId, enabled: true });
+    const sc = (res.structuredContent ?? {}) as Record<string, unknown>;
+    if (!res.isError && sc.state) {
+      currentState = sc.state as PluginState;
+      showToast(`已开启「${categoryLabel}」`);
+      retryAction();
+    }
+  });
+  box.append(icon, heading, desc, btn);
+  els.viewerRoot.appendChild(box);
 }
 
 async function loadFile(options: LoadFileOptions, forceReload = false): Promise<void> {
@@ -399,52 +668,94 @@ async function loadFile(options: LoadFileOptions, forceReload = false): Promise<
     !options.search &&
     options.sortCol === undefined;
   if (isSimpleOpen) {
-    const existing = openTabs.find((t) => t.path.toLowerCase() === options.path.toLowerCase());
-    if (existing) {
+    const existing = openTabs.find((t) => samePath(t.path, options.path));
+    if (existing?.payload) {
+      loadRequestSeq++;
       currentLoadOptions = existing.loadOptions;
       renderPayload(existing.payload);
       return;
     }
   }
 
-  currentLoadOptions = options;
-  els.viewerRoot.innerHTML = '<div class="loading-state muted">正在解析文件...</div>';
+  const seq = ++loadRequestSeq;
+  setViewerStatus('loading-state', '正在解析文件...');
 
   try {
     const res = await callBackend(
       'app_load_file',
       options as unknown as Record<string, unknown>,
     );
+    if (seq !== loadRequestSeq) return;
     const sc = (res.structuredContent ?? {}) as Record<string, unknown>;
     if (res.isError || sc.error) {
+      if (typeof sc.disabledCategoryId === 'string') {
+        renderDisabledCategoryState(
+          sc.disabledCategoryId as FormatCategoryId,
+          String(sc.disabledCategoryLabel || sc.disabledCategoryId),
+          () => void loadFile(options, true),
+        );
+        return;
+      }
       const errMsg = String(sc.error || '文件加载失败');
-      els.viewerRoot.innerHTML = `<div class="error-state"><strong>无法预览</strong><p class="muted">${errMsg}</p></div>`;
+      setViewerStatus('error-state', '无法预览', errMsg);
       showToast(errMsg, true);
       return;
     }
     if (sc.state) {
       currentState = sc.state as PluginState;
     }
+    currentLoadOptions = options;
     const payload = sc.payload as PreviewPayload;
     renderPayload(payload);
-    if (!currentDirListing || currentDirListing.directory !== payload.meta.dir) {
+    if (!currentDirListing || !samePath(currentDirListing.directory, payload.meta.dir)) {
       void browseDirectory(payload.meta.dir);
     }
   } catch (err) {
+    if (seq !== loadRequestSeq) return;
     const msg = err instanceof Error ? err.message : String(err);
-    els.viewerRoot.innerHTML = `<div class="error-state"><strong>加载异常</strong><p class="muted">${msg}</p></div>`;
+    setViewerStatus('error-state', '加载异常', msg);
     showToast(msg, true);
   }
 }
 
 function toFileUri(filePath: string): string {
   const normalized = filePath.replace(/\\/g, '/');
-  return normalized.startsWith('/') ? `file://${normalized}` : `file:///${normalized}`;
+  const encoded = normalized
+    .split('/')
+    .map((seg, idx) => (idx === 0 && /^[a-zA-Z]:$/.test(seg) ? seg : encodeURIComponent(seg)))
+    .join('/');
+  return encoded.startsWith('/') ? `file://${encoded}` : `file:///${encoded}`;
 }
 
 // 绑定 UI 事件
 els.btnToggleDrawer.addEventListener('click', () => {
   els.drawer.classList.toggle('collapsed');
+  saveUiPrefs();
+});
+
+els.btnCopyPath.addEventListener('click', async () => {
+  if (!currentPayload) return;
+  try {
+    await navigator.clipboard.writeText(currentPayload.meta.path);
+    showToast('已复制文件路径到剪贴板');
+  } catch {
+    showToast(`路径：${currentPayload.meta.path}`);
+  }
+});
+
+els.btnSettings.addEventListener('click', () => {
+  renderCategorySettings();
+  els.settingsModal.classList.remove('hidden');
+});
+
+els.btnCloseSettings.addEventListener('click', () => {
+  els.settingsModal.classList.add('hidden');
+});
+
+els.settingsModal.addEventListener('click', (e) => {
+  if (e.target === els.settingsModal) {
+    els.settingsModal.classList.add('hidden');
+  }
 });
 
 // 左侧文件栏自由拖拽调宽（双击恢复默认 250px）
@@ -470,11 +781,44 @@ const stopDrawerDrag = () => {
   if (!draggingDrawer) return;
   draggingDrawer = false;
   els.drawerResizer.classList.remove('dragging');
+  saveUiPrefs();
 };
 els.drawerResizer.addEventListener('pointerup', stopDrawerDrag);
 els.drawerResizer.addEventListener('pointercancel', stopDrawerDrag);
 els.drawerResizer.addEventListener('dblclick', () => {
   els.drawer.style.width = '250px';
+  saveUiPrefs();
+});
+
+// 全局快捷键（Esc 关闭弹窗、Ctrl+B 切换文件栏、←/→/+/- 控制 PDF 翻页缩放）
+window.addEventListener('keydown', (e) => {
+  const tag = (e.target as HTMLElement | null)?.tagName;
+  const inInput = tag === 'INPUT' || tag === 'TEXTAREA';
+
+  if (e.key === 'Escape' && !els.settingsModal.classList.contains('hidden')) {
+    els.settingsModal.classList.add('hidden');
+    return;
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
+    e.preventDefault();
+    els.drawer.classList.toggle('collapsed');
+    saveUiPrefs();
+    return;
+  }
+  if (inInput || !activePdfHandle) return;
+  if (e.key === 'ArrowLeft') {
+    e.preventDefault();
+    activePdfHandle.navigate(-1);
+  } else if (e.key === 'ArrowRight') {
+    e.preventDefault();
+    activePdfHandle.navigate(1);
+  } else if (e.key === '+' || e.key === '=') {
+    e.preventDefault();
+    activePdfHandle.zoomBy(0.2);
+  } else if (e.key === '-') {
+    e.preventDefault();
+    activePdfHandle.zoomBy(-0.2);
+  }
 });
 
 els.tabBrowse.addEventListener('click', () => {
@@ -598,7 +942,7 @@ app.onhostcontextchanged = (ctx) => {
 app.ontoolinput = ({ arguments: args }) => {
   const pathArg = typeof args?.path === 'string' ? args.path : '';
   if (pathArg) {
-    els.viewerRoot.innerHTML = `<div class="loading-state muted">正在打开 ${pathArg}...</div>`;
+    setViewerStatus('loading-state', `正在打开 ${pathArg}...`);
   }
 };
 
@@ -622,6 +966,7 @@ app.ontoolresult = (result) => {
 };
 
 async function bootstrap(): Promise<void> {
+  restoreUiPrefs();
   if (isSidecarMode) {
     canUpdateModelContext = false;
     try {
