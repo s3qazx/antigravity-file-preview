@@ -387,3 +387,32 @@ export interface LoadFileOptions {
   sortCol?: number | null;
   sortDir?: 'asc' | 'desc' | null;
 }
+
+export type OpenWithMode = 'default' | 'picker' | 'reveal' | 'app';
+
+export interface OpenWithAppInfo {
+  id: string;
+  name: string;
+  exeName: string;
+  isDefault?: boolean;
+  iconDataUri?: string;
+}
+
+export interface OpenWithListResult {
+  filePath: string;
+  fileName: string;
+  ext: string;
+  defaultAppName?: string;
+  defaultAppIcon?: string;
+  apps: OpenWithAppInfo[];
+  supportsPicker: boolean;
+  revealLabel: string;
+  defaultBlockedReason?: string;
+}
+
+export interface OpenWithLaunchResult {
+  ok: boolean;
+  mode: OpenWithMode;
+  appName: string;
+  filePath: string;
+}

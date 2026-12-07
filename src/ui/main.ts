@@ -9,6 +9,9 @@ import {
   type FormatCategoryId,
   type ListDirResult,
   type LoadFileOptions,
+  type OpenWithLaunchResult,
+  type OpenWithListResult,
+  type OpenWithMode,
   type PluginState,
   type PreviewPayload,
   type UpdateApplyResult,
@@ -22,7 +25,7 @@ import { renderSpreadsheet } from './renderers/spreadsheet.js';
 import { renderIpynb, renderJson, renderJsonl } from './renderers/structured.js';
 import { formatBytes, kindIcon } from './renderers/utils.js';
 
-const app = new App({ name: 'file-preview', version: '1.3.1' }, {});
+const app = new App({ name: 'file-preview', version: '1.4.0' }, {});
 const urlParams = new URLSearchParams(window.location.search);
 const sidecarToken = urlParams.get('token');
 const isSidecarMode = window.location.protocol === 'plugin:' || Boolean(sidecarToken);
@@ -74,6 +77,9 @@ const els = {
   categoryList: document.getElementById('category-list') as HTMLDivElement,
   pathForm: document.getElementById('path-form') as HTMLFormElement,
   pathInput: document.getElementById('path-input') as HTMLInputElement,
+  btnOpenWith: document.getElementById('btn-open-with') as HTMLButtonElement,
+  openWithMenu: document.getElementById('open-with-menu') as HTMLDivElement,
+  openWithMenuList: document.getElementById('open-with-menu-list') as HTMLDivElement,
   openTabsBar: document.getElementById('open-tabs-bar') as HTMLDivElement,
   toast: document.getElementById('toast') as HTMLDivElement,
   drawer: document.getElementById('drawer') as HTMLElement,
@@ -208,6 +214,7 @@ function renderEmptyHome(): void {
   els.btnRefresh.classList.add('hidden');
   els.btnOpenEditor.classList.add('hidden');
   els.btnAttachCtx.classList.add('hidden');
+  syncOpenWithButtonState();
   els.viewerRoot.innerHTML = `
     <div class="empty-state">
       <div class="empty-icon">📂</div>
@@ -457,6 +464,7 @@ function renderPayload(payload: PreviewPayload, archiveCtx?: ArchiveContext): vo
   els.currentBadge.textContent = (payload.meta.ext.replace(/^\./, '') || payload.kind).toUpperCase();
   els.currentBadge.classList.remove('hidden');
   els.pathInput.value = payload.meta.path;
+  syncOpenWithButtonState();
   els.btnCopyPath.classList.remove('hidden');
   els.btnRefresh.classList.remove('hidden');
   els.btnOpenEditor.classList.toggle('hidden', isSidecarMode);
@@ -996,6 +1004,460 @@ els.pathForm.addEventListener('submit', async (e) => {
   showToast(String(sc.error || '路径无法打开'), true);
 });
 
+// 使用外部应用打开（打开方式下拉菜单，遵循 Modern Web Guidance Popover + Anchor Positioning + Focusgroup 回退模式）
+const OPEN_WITH_CACHE_TTL_MS = 30_000;
+const openWithCache = new Map<string, { expiresAt: number; data: OpenWithListResult }>();
+const supportsPopover = 'popover' in HTMLElement.prototype;
+const supportsInvoker = 'commandForElement' in HTMLButtonElement.prototype;
+const supportsFocusGroup = 'focusGroup' in HTMLElement.prototype;
+const supportsAnchorArea =
+  typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('position-area: block-end');
+const supportsToggleSource = typeof ToggleEvent !== 'undefined' && 'source' in ToggleEvent.prototype;
+const needsManualMenuPosition = !supportsAnchorArea || (!supportsInvoker && !supportsToggleSource);
+
+let openWithRequestSeq = 0;
+let enterOpenWithOnOpen = false;
+let pointerOpeningMenu = false;
+
+function getActiveOpenWithPath(): string {
+  const inputVal = els.pathInput.value.trim().replace(/^["']|["']$/g, '');
+  if (inputVal && !/^[a-zA-Z]:\\?$/.test(inputVal)) {
+    return inputVal;
+  }
+  return currentPayload?.meta.path ?? '';
+}
+
+function syncOpenWithButtonState(): void {
+  const targetPath = getActiveOpenWithPath();
+  els.btnOpenWith.disabled = !targetPath;
+  els.btnOpenWith.title = targetPath
+    ? `选择本机应用打开：${targetPath}`
+    : '请先打开或输入一个本地文件路径';
+}
+
+function isOpenWithMenuOpen(): boolean {
+  if (supportsPopover) {
+    try {
+      return els.openWithMenu.matches(':popover-open');
+    } catch {
+      return false;
+    }
+  }
+  return els.openWithMenu.classList.contains('open-fallback');
+}
+
+function closeOpenWithMenu(): void {
+  if (supportsPopover) {
+    if (isOpenWithMenuOpen()) {
+      els.openWithMenu.hidePopover();
+    }
+  } else {
+    els.openWithMenu.classList.remove('open-fallback');
+    els.btnOpenWith.setAttribute('aria-expanded', 'false');
+  }
+}
+
+function positionOpenWithMenuFallback(): void {
+  if (!needsManualMenuPosition) return;
+  const triggerRect = els.btnOpenWith.getBoundingClientRect();
+  const menu = els.openWithMenu;
+  menu.style.position = 'fixed';
+  menu.style.inset = 'auto';
+  menu.style.margin = '0';
+
+  const menuRect = menu.getBoundingClientRect();
+  const margin = 8;
+  const width = menuRect.width || 240;
+  const height = menuRect.height || 180;
+
+  let left = triggerRect.right - width;
+  left = Math.max(margin, Math.min(left, window.innerWidth - width - margin));
+
+  let top = triggerRect.bottom + 4;
+  if (top + height > window.innerHeight - margin && triggerRect.top - height - 4 >= margin) {
+    top = triggerRect.top - height - 4;
+  }
+  menu.style.left = `${Math.round(left)}px`;
+  menu.style.top = `${Math.round(top)}px`;
+}
+
+function getEnabledMenuItems(): HTMLButtonElement[] {
+  return Array.from(els.openWithMenuList.querySelectorAll<HTMLButtonElement>('button.open-with-item')).filter(
+    (btn) => !btn.disabled,
+  );
+}
+
+function focusFirstMenuItem(): void {
+  const first = getEnabledMenuItems()[0];
+  if (first) first.focus({ preventScroll: true });
+}
+
+function getAppGlyph(name: string, exeName: string): { text: string; isEmoji: boolean } {
+  const key = `${name} ${exeName}`.toLowerCase();
+  if (key.includes('chrome') || key.includes('edge') || key.includes('firefox') || key.includes('quark')) {
+    return { text: '🌐', isEmoji: true };
+  }
+  if (key.includes('code') || key.includes('antigravity') || key.includes('cursor') || key.includes('idea')) {
+    return { text: '💻', isEmoji: true };
+  }
+  if (key.includes('wps') || key.includes('excel') || key.includes('word') || key.includes('powerpnt') || key.includes('tencentdocs')) {
+    return { text: '📄', isEmoji: true };
+  }
+  if (key.includes('sumatra') || key.includes('acrobat') || key.includes('pdf')) {
+    return { text: '📕', isEmoji: true };
+  }
+  if (key.includes('obsidian') || key.includes('typora') || key.includes('notepad')) {
+    return { text: '📝', isEmoji: true };
+  }
+  if (key.includes('image') || key.includes('photo') || key.includes('paint')) {
+    return { text: '🖼', isEmoji: true };
+  }
+  const initial = (name.trim()[0] || exeName[0] || 'A').toUpperCase();
+  return { text: initial, isEmoji: false };
+}
+
+async function triggerOpenWithAction(
+  filePath: string,
+  mode: OpenWithMode,
+  appId?: string,
+  label?: string,
+): Promise<void> {
+  closeOpenWithMenu();
+  try {
+    const res = await callBackend('app_open_with', { path: filePath, mode, appId });
+    const sc = (res.structuredContent ?? {}) as Record<string, unknown>;
+    if (res.isError || sc.error) {
+      showToast(String(sc.error || '打开外部应用失败'), true);
+      return;
+    }
+    const result = sc as unknown as OpenWithLaunchResult;
+    if (mode === 'picker') {
+      showToast('已呼出系统「打开方式」选择窗口');
+    } else if (mode === 'reveal') {
+      showToast(`已定位文件：${result.filePath}`);
+    } else {
+      showToast(`已调用 ${label || result.appName} 打开文件`);
+    }
+  } catch (err) {
+    showToast(`打开失败：${err instanceof Error ? err.message : String(err)}`, true);
+  }
+}
+
+function createMenuItem(opts: {
+  icon: string;
+  iconDataUri?: string;
+  iconIsBadge?: boolean;
+  label: string;
+  hint?: string;
+  tag?: string;
+  disabled?: boolean;
+  title?: string;
+  onSelect: () => void;
+}): HTMLButtonElement {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'open-with-item';
+  if (!supportsFocusGroup) {
+    btn.setAttribute('role', 'menuitem');
+  }
+  if (opts.disabled) btn.disabled = true;
+  if (opts.title) btn.title = opts.title;
+
+  const iconEl = document.createElement('span');
+  iconEl.setAttribute('aria-hidden', 'true');
+  if (opts.iconDataUri && opts.iconDataUri.startsWith('data:image/png;base64,')) {
+    iconEl.className = 'open-with-item-icon';
+    const img = document.createElement('img');
+    img.className = 'open-with-item-img';
+    img.src = opts.iconDataUri;
+    img.width = 16;
+    img.height = 16;
+    img.alt = '';
+    img.addEventListener('error', () => {
+      iconEl.innerHTML = '';
+      iconEl.className = `open-with-item-icon${opts.iconIsBadge ? ' badge-glyph' : ''}`;
+      iconEl.textContent = opts.icon;
+    });
+    iconEl.appendChild(img);
+  } else {
+    iconEl.className = `open-with-item-icon${opts.iconIsBadge ? ' badge-glyph' : ''}`;
+    iconEl.textContent = opts.icon;
+  }
+
+  const labelEl = document.createElement('span');
+  labelEl.className = 'open-with-item-label';
+  labelEl.textContent = opts.label;
+
+  btn.append(iconEl, labelEl);
+
+  if (opts.tag) {
+    const tagEl = document.createElement('span');
+    tagEl.className = 'open-with-item-tag';
+    tagEl.textContent = opts.tag;
+    btn.appendChild(tagEl);
+  } else if (opts.hint) {
+    const hintEl = document.createElement('span');
+    hintEl.className = 'open-with-item-hint';
+    hintEl.setAttribute('aria-hidden', 'true');
+    hintEl.textContent = opts.hint;
+    btn.appendChild(hintEl);
+  }
+
+  btn.addEventListener('pointermove', () => {
+    if (!btn.disabled && document.activeElement !== btn) {
+      btn.focus({ preventScroll: true });
+    }
+  });
+
+  btn.addEventListener('click', () => {
+    if (!btn.disabled) {
+      opts.onSelect();
+    }
+  });
+
+  return btn;
+}
+
+function renderOpenWithMenuData(data: OpenWithListResult, shouldFocusFirst: boolean): void {
+  const list = els.openWithMenuList;
+  list.innerHTML = '';
+
+  const header = document.createElement('div');
+  header.className = 'open-with-header';
+  header.textContent = `选择应用打开 · ${data.fileName}`;
+  header.title = data.filePath;
+  list.appendChild(header);
+
+  // 1. 系统默认应用
+  list.appendChild(
+    createMenuItem({
+      icon: '🚀',
+      iconDataUri: data.defaultBlockedReason ? undefined : data.defaultAppIcon,
+      label: '系统默认应用',
+      hint: data.defaultBlockedReason ? '已拦截' : data.defaultAppName,
+      disabled: Boolean(data.defaultBlockedReason),
+      title: data.defaultBlockedReason || (data.defaultAppName ? `使用系统默认应用（${data.defaultAppName}）打开` : '使用系统默认应用打开'),
+      onSelect: () => {
+        void triggerOpenWithAction(data.filePath, 'default', undefined, data.defaultAppName || '系统默认应用');
+      },
+    }),
+  );
+
+  // 2. 本机已检测关联应用
+  if (data.apps.length > 0) {
+    const sep1 = document.createElement('hr');
+    sep1.className = 'open-with-sep';
+    list.appendChild(sep1);
+
+    const sec = document.createElement('div');
+    sec.className = 'open-with-section-label';
+    sec.textContent = `已检测到 ${data.apps.length} 个可用应用`;
+    list.appendChild(sec);
+
+    for (const item of data.apps) {
+      const glyph = getAppGlyph(item.name, item.exeName);
+      list.appendChild(
+        createMenuItem({
+          icon: glyph.text,
+          iconDataUri: item.iconDataUri,
+          iconIsBadge: !glyph.isEmoji,
+          label: item.name,
+          tag: item.isDefault ? '默认' : undefined,
+          hint: item.isDefault ? undefined : item.exeName,
+          title: `使用 ${item.name} (${item.exeName}) 打开`,
+          onSelect: () => {
+            void triggerOpenWithAction(data.filePath, 'app', item.id, item.name);
+          },
+        }),
+      );
+    }
+  }
+
+  // 3. 系统弹窗与文件管理器定位
+  const sep2 = document.createElement('hr');
+  sep2.className = 'open-with-sep';
+  list.appendChild(sep2);
+
+  if (data.supportsPicker) {
+    list.appendChild(
+      createMenuItem({
+        icon: '🪟',
+        label: '选择其他应用...',
+        hint: '系统弹窗',
+        title: '呼出 Windows 系统「打开方式」选择器（支持全部已安装应用及商店应用）',
+        onSelect: () => {
+          void triggerOpenWithAction(data.filePath, 'picker');
+        },
+      }),
+    );
+  }
+
+  list.appendChild(
+    createMenuItem({
+      icon: '📁',
+      label: data.revealLabel,
+      title: `${data.revealLabel}并选中该文件`,
+      onSelect: () => {
+        void triggerOpenWithAction(data.filePath, 'reveal');
+      },
+    }),
+  );
+
+  positionOpenWithMenuFallback();
+  if (shouldFocusFirst) {
+    focusFirstMenuItem();
+  }
+}
+
+async function populateOpenWithMenu(shouldFocusFirst: boolean): Promise<void> {
+  const targetPath = getActiveOpenWithPath();
+  if (!targetPath) {
+    els.openWithMenuList.innerHTML = '<div class="open-with-status muted">请先打开或输入一个本地文件路径</div>';
+    positionOpenWithMenuFallback();
+    return;
+  }
+
+  const cacheKey = targetPath.toLowerCase();
+  const cached = openWithCache.get(cacheKey);
+  if (cached && Date.now() < cached.expiresAt) {
+    renderOpenWithMenuData(cached.data, shouldFocusFirst);
+    return;
+  }
+
+  const seq = ++openWithRequestSeq;
+  els.openWithMenuList.innerHTML = '<div class="open-with-status muted">正在检测本机可用应用...</div>';
+  positionOpenWithMenuFallback();
+
+  try {
+    const res = await callBackend('app_list_open_apps', { path: targetPath });
+    if (seq !== openWithRequestSeq || !isOpenWithMenuOpen()) return;
+    const sc = (res.structuredContent ?? {}) as Record<string, unknown>;
+    if (res.isError || sc.error) {
+      els.openWithMenuList.innerHTML = '';
+      const errBox = document.createElement('div');
+      errBox.className = 'open-with-status muted';
+      errBox.textContent = String(sc.error || '无法检测可用应用');
+      els.openWithMenuList.appendChild(errBox);
+      positionOpenWithMenuFallback();
+      return;
+    }
+    const data = sc as unknown as OpenWithListResult;
+    openWithCache.set(cacheKey, { expiresAt: Date.now() + OPEN_WITH_CACHE_TTL_MS, data });
+    renderOpenWithMenuData(data, shouldFocusFirst);
+  } catch (err) {
+    if (seq !== openWithRequestSeq || !isOpenWithMenuOpen()) return;
+    els.openWithMenuList.innerHTML = '';
+    const errBox = document.createElement('div');
+    errBox.className = 'open-with-status muted';
+    errBox.textContent = `检测失败：${err instanceof Error ? err.message : String(err)}`;
+    els.openWithMenuList.appendChild(errBox);
+    positionOpenWithMenuFallback();
+  }
+}
+
+if (!supportsFocusGroup) {
+  els.openWithMenuList.setAttribute('role', 'menu');
+  els.openWithMenuList.addEventListener('keydown', (e) => {
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+    const items = getEnabledMenuItems();
+    if (items.length === 0) return;
+    const current = items.indexOf(document.activeElement as HTMLButtonElement);
+    const next =
+      e.key === 'Home'
+        ? 0
+        : e.key === 'End'
+          ? items.length - 1
+          : current < 0
+            ? 0
+            : (current + (e.key === 'ArrowUp' ? -1 : 1) + items.length) % items.length;
+    e.preventDefault();
+    items[next].focus({ preventScroll: true });
+  });
+}
+
+els.openWithMenuList.addEventListener('keydown', (e) => {
+  if (e.key === 'Tab') {
+    closeOpenWithMenu();
+  }
+});
+
+els.btnOpenWith.addEventListener('pointerdown', () => {
+  pointerOpeningMenu = true;
+});
+
+els.btnOpenWith.addEventListener('keydown', (e) => {
+  if (e.key === 'ArrowDown') {
+    e.preventDefault();
+    if (!isOpenWithMenuOpen()) {
+      enterOpenWithOnOpen = true;
+      pointerOpeningMenu = false;
+      els.btnOpenWith.click();
+    } else {
+      focusFirstMenuItem();
+    }
+  } else if (e.key === 'Enter' || e.key === ' ') {
+    enterOpenWithOnOpen = true;
+    pointerOpeningMenu = false;
+  }
+});
+
+if (!supportsInvoker) {
+  els.btnOpenWith.addEventListener('click', () => {
+    if (els.btnOpenWith.disabled) return;
+    if (supportsPopover) {
+      if (isOpenWithMenuOpen()) {
+        els.openWithMenu.hidePopover();
+      } else {
+        try {
+          (els.openWithMenu as HTMLElement & { showPopover: (opts?: { source?: HTMLElement }) => void }).showPopover({
+            source: els.btnOpenWith,
+          });
+        } catch {
+          els.openWithMenu.showPopover();
+        }
+      }
+    } else {
+      const opening = !els.openWithMenu.classList.contains('open-fallback');
+      els.openWithMenu.classList.toggle('open-fallback', opening);
+      els.btnOpenWith.setAttribute('aria-expanded', String(opening));
+      if (opening) {
+        const shouldEnter = enterOpenWithOnOpen && !pointerOpeningMenu;
+        enterOpenWithOnOpen = false;
+        pointerOpeningMenu = false;
+        void populateOpenWithMenu(shouldEnter);
+      }
+    }
+  });
+}
+
+if (supportsPopover) {
+  els.openWithMenu.addEventListener('toggle', (event) => {
+    const newState = (event as ToggleEvent).newState;
+    const isOpen = newState === 'open';
+    els.btnOpenWith.setAttribute('aria-expanded', String(isOpen));
+    if (isOpen) {
+      const shouldEnter = enterOpenWithOnOpen && !pointerOpeningMenu;
+      enterOpenWithOnOpen = false;
+      pointerOpeningMenu = false;
+      positionOpenWithMenuFallback();
+      void populateOpenWithMenu(shouldEnter);
+    } else {
+      enterOpenWithOnOpen = false;
+      pointerOpeningMenu = false;
+    }
+  });
+}
+
+window.addEventListener('resize', () => {
+  if (isOpenWithMenuOpen()) {
+    positionOpenWithMenuFallback();
+  }
+});
+
+els.pathInput.addEventListener('input', () => {
+  syncOpenWithButtonState();
+});
+
 els.btnRefresh.addEventListener('click', () => {
   if (currentLoadOptions) {
     void loadFile(currentLoadOptions, true);
@@ -1067,6 +1529,7 @@ app.ontoolresult = (result) => {
 
 async function bootstrap(): Promise<void> {
   restoreUiPrefs();
+  syncOpenWithButtonState();
   if (isSidecarMode) {
     canUpdateModelContext = false;
     try {

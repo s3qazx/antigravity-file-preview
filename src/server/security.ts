@@ -67,7 +67,10 @@ export function isSensitivePath(filePath: string): boolean {
   return false;
 }
 
-export async function resolveReadableFile(rawPath: string): Promise<{
+export async function resolveReadableFile(
+  rawPath: string,
+  options: { skipSizeLimit?: boolean } = {},
+): Promise<{
   resolvedPath: string;
   stat: Stats;
 }> {
@@ -105,7 +108,7 @@ export async function resolveReadableFile(rawPath: string): Promise<{
     throw new Error(`出于安全策略，已拦截指向敏感凭据文件的链接：${path.basename(resolvedPath)}`);
   }
 
-  if (stat.size > SIZE_LIMITS.GENERAL) {
+  if (!options.skipSizeLimit && stat.size > SIZE_LIMITS.GENERAL) {
     const mb = (stat.size / (1024 * 1024)).toFixed(1);
     throw new Error(`文件体积 ${mb} MB 超过单文件 50 MB 预览上限`);
   }

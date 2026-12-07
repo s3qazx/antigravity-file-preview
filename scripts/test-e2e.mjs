@@ -306,6 +306,65 @@ async function runTests() {
     assert.equal(devUpdRes.isError, true, 'app_apply_update must refuse dev repo directory');
     assert.ok(String(devUpdRes.structuredContent?.error).includes('开发源码目录'));
 
+    // 12.5 验证「打开方式」应用发现与安全护栏
+    const openAppsRes = await client.callTool({
+      name: 'app_list_open_apps',
+      arguments: { path: htmlPath },
+    });
+    assert.equal(openAppsRes.isError, undefined, 'app_list_open_apps should succeed for demo-page.html');
+    assert.equal(openAppsRes.structuredContent?.fileName, 'demo-page.html');
+    assert.ok(Array.isArray(openAppsRes.structuredContent?.apps));
+    if (process.platform === 'win32') {
+      assert.equal(openAppsRes.structuredContent?.supportsPicker, true);
+      assert.ok(
+        openAppsRes.structuredContent.apps.length >= 1,
+        'Windows should discover at least 1 app for .html',
+      );
+      const exeNames = openAppsRes.structuredContent.apps.map((a) => a.exeName.toLowerCase());
+      assert.equal(
+        new Set(exeNames).size,
+        exeNames.length,
+        'Discovered app list must not contain duplicate executables',
+      );
+      assert.ok(
+        openAppsRes.structuredContent.apps.some(
+          (a) => typeof a.iconDataUri === 'string' && a.iconDataUri.startsWith('data:image/png;base64,'),
+        ),
+        'Windows should extract real PNG app icons for discovered executables',
+      );
+    }
+
+    const openEnvRes = await client.callTool({
+      name: 'app_list_open_apps',
+      arguments: { path: path.join(samplesDir, '.env') },
+    });
+    assert.equal(openEnvRes.isError, true, 'app_list_open_apps must block .env');
+
+    const forgedAppRes = await client.callTool({
+      name: 'app_open_with',
+      arguments: { path: htmlPath, mode: 'app', appId: 'app_forged_deadbeef' },
+    });
+    assert.equal(forgedAppRes.isError, true, 'app_open_with must reject unknown appId');
+
+    const tmpBatPath = path.join(rootDir, '.tmp-test-data', 'probe.bat');
+    await fs.mkdir(path.dirname(tmpBatPath), { recursive: true });
+    await fs.writeFile(tmpBatPath, '@echo off\r\n', 'utf-8');
+    const batListRes = await client.callTool({
+      name: 'app_list_open_apps',
+      arguments: { path: tmpBatPath },
+    });
+    assert.equal(batListRes.isError, undefined);
+    assert.ok(
+      typeof batListRes.structuredContent?.defaultBlockedReason === 'string' &&
+        batListRes.structuredContent.defaultBlockedReason.length > 0,
+      'Executable extension must report defaultBlockedReason',
+    );
+    const batDefaultRes = await client.callTool({
+      name: 'app_open_with',
+      arguments: { path: tmpBatPath, mode: 'default' },
+    });
+    assert.equal(batDefaultRes.isError, true, 'app_open_with default mode must block .bat execution');
+
     // 13. Windows 回归门禁：Office/WPS COM 预热后宿主机强退，必须零孤儿进程残留
     if (process.platform === 'win32') {
       await verifyWindowsOfficeComZeroLeak();

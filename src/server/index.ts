@@ -52,7 +52,7 @@ function createServer(): McpServer {
   const server = new McpServer(
     {
       name: 'file-preview',
-      version: '1.3.1',
+      version: '1.4.0',
     },
     {
       capabilities: {
@@ -298,6 +298,34 @@ function createServer(): McpServer {
       _meta: APP_ONLY_META,
     },
     wrapAppAction('app_apply_update'),
+  );
+
+  server.registerTool(
+    'app_list_open_apps',
+    {
+      title: 'List local apps for file',
+      description: 'Internal app-only tool to list installed applications that can open a given local file.',
+      inputSchema: { path: z.string() },
+      annotations: { readOnlyHint: true },
+      _meta: APP_ONLY_META,
+    },
+    wrapAppAction('app_list_open_apps'),
+  );
+
+  server.registerTool(
+    'app_open_with',
+    {
+      title: 'Open file with external app',
+      description: 'Internal app-only tool to open a local file with default app, system Open-With picker, Explorer, or a discovered app.',
+      inputSchema: {
+        path: z.string(),
+        mode: z.enum(['default', 'picker', 'reveal', 'app']).default('default'),
+        appId: z.string().optional(),
+      },
+      annotations: { readOnlyHint: false },
+      _meta: APP_ONLY_META,
+    },
+    wrapAppAction('app_open_with'),
   );
 
   return server;

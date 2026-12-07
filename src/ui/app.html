@@ -36,6 +36,35 @@
           />
           <button type="submit" class="btn btn-primary">打开</button>
         </form>
+        <div class="open-with-wrap">
+          <button
+            id="btn-open-with"
+            type="button"
+            class="btn open-with-trigger"
+            title="选择本机应用打开当前文件"
+            aria-haspopup="menu"
+            aria-expanded="false"
+            commandfor="open-with-menu"
+            command="toggle-popover"
+            disabled
+          >
+            <svg class="open-with-trigger-icon" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M9.5 2.5H13.5V6.5M13.5 2.5L7.5 8.5M6.5 3.5H3.5C2.95 3.5 2.5 3.95 2.5 4.5V12.5C2.5 13.05 2.95 13.5 3.5 13.5H11.5C12.05 13.5 12.5 13.05 12.5 12.5V9.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <span>打开方式</span>
+            <span class="open-with-caret" aria-hidden="true">▾</span>
+          </button>
+          <div id="open-with-menu" class="open-with-popover" popover="auto">
+            <div
+              id="open-with-menu-list"
+              class="open-with-menu"
+              focusgroup="menu nomemory"
+              aria-labelledby="btn-open-with"
+            >
+              <div class="open-with-status muted">请先打开或输入一个本地文件路径</div>
+            </div>
+          </div>
+        </div>
       </div>
 
       <div id="open-tabs-bar" class="open-tabs-bar hidden"></div>
@@ -99,7 +128,7 @@
             <div class="update-row">
               <div class="update-meta">
                 <strong>插件版本</strong>
-                <span id="update-version-badge" class="badge">v1.3.1</span>
+                <span id="update-version-badge" class="badge">v1.4.0</span>
                 <span id="update-channel-label" class="muted" style="font-size:11px;"></span>
               </div>
               <div class="update-actions">

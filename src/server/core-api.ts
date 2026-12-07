@@ -5,6 +5,7 @@ import type {
   FormatCategoryId,
   ListDirResult,
   LoadFileOptions,
+  OpenWithMode,
 } from '../shared/types.js';
 import {
   CategoryDisabledError,
@@ -205,6 +206,30 @@ export async function handleAppAction(
       const expectedVersion =
         typeof args.expectedVersion === 'string' ? args.expectedVersion : undefined;
       const result = await applyPluginUpdate(expectedVersion);
+      return {
+        structuredContent: result as unknown as Record<string, unknown>,
+      };
+    }
+
+    if (action === 'app_list_open_apps') {
+      if (typeof args.path !== 'string' || !args.path.trim()) {
+        return { isError: true, structuredContent: { error: '文件路径不能为空' } };
+      }
+      const { listOpenWithApps } = await import('./open-with.js');
+      const result = await listOpenWithApps(args.path);
+      return {
+        structuredContent: result as unknown as Record<string, unknown>,
+      };
+    }
+
+    if (action === 'app_open_with') {
+      if (typeof args.path !== 'string' || !args.path.trim()) {
+        return { isError: true, structuredContent: { error: '文件路径不能为空' } };
+      }
+      const mode = String(args.mode ?? 'default') as OpenWithMode;
+      const appId = typeof args.appId === 'string' ? args.appId : undefined;
+      const { openFileWithApp } = await import('./open-with.js');
+      const result = await openFileWithApp(args.path, mode, appId);
       return {
         structuredContent: result as unknown as Record<string, unknown>,
       };
