@@ -1,6 +1,7 @@
 node_modules/
 samples/
 release/
+.data/
 .tmp-test-data/
 *.log
 .DS_Store
